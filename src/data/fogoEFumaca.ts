@@ -147,11 +147,13 @@ export const LUGAR = {
   // (flyer "SHOWS": "Complexo Swift Figueiras"). A confirmar com a Patrícia: o flyer
   // da gráfica fala em "Entrada pelas Figueiras" e em "Entrada pelo Teatro Paulo Moura".
   texto: 'Na área das Figueiras do Complexo Swift.',
-  endereco: 'Av. Duque de Caxias, 3900, Jardim dos Seixas, São José do Rio Preto (SP)',
+  // Entrada e estacionamento pelo Portão 02 (endereço passado pela Patrícia em 27/11/2026,
+  // como o clube passou para ela). O portão principal da Av. Duque de Caxias não recebe carro.
+  endereco: 'Portão 02: Rua Regente Feijó, 580 (entrada pela Rua Padre Anchieta), São José do Rio Preto (SP)',
   botao: 'Abrir no mapa',
   mapaUrl:
     'https://www.google.com/maps/search/?api=1&query=' +
-    encodeURIComponent('Complexo Swift, Av. Duque de Caxias, 3900, São José do Rio Preto, SP'),
+    encodeURIComponent('Rua Regente Feijó, 580, São José do Rio Preto, SP'),
   foto: {
     pequena: lugar480,
     larguraPequena: 480,
