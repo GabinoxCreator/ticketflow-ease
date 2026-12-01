@@ -5,7 +5,7 @@ import Header from '@/components/Header';
 import EventCard from '@/components/EventCard';
 import Footer from '@/components/Footer';
 import ProducerSolutionsSection from '@/components/home/ProducerSolutionsSection';
-import { usePublicEvents } from '@/hooks/useEvents';
+import { usePublicEvents, useVitrineComPoltronas } from '@/hooks/useEvents';
 import { EventData } from '@/data/mockEvents';
 import { Loader2 } from 'lucide-react';
 import { VitrineDeCategorias } from '@/components/home/VitrineDeCategorias';
@@ -19,7 +19,9 @@ const semAcento = (texto: string) =>
   (texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 const Index = () => {
-  const { data: dbEvents, isLoading } = usePublicEvents();
+  const { data: eventosLidos, isLoading } = usePublicEvents();
+  // Preço dos eventos de poltrona (OS-477): chega depois, sem segurar a lista.
+  const dbEvents = useVitrineComPoltronas(eventosLidos);
 
   // A montagem do cartão mora em lib/evento-para-card (a página do produtor usa a mesma).
   const events: EventData[] = useMemo(() => (dbEvents ? dbEvents.map(eventoParaCard) : []), [dbEvents]);

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { supabasePublic } from '@/integrations/supabase/publicClient';
@@ -62,6 +62,14 @@ export interface Event {
     /** Lote escondido (OS-405): só pelo link de venda, nunca na vitrine. */
     escondido?: boolean | null;
   }>;
+  /** Só a vitrine pública, e só evento de poltrona sem lote (OS-477): menor preço de
+   *  poltrona que dá para comprar agora. null = nenhuma disponível. Ausente = não é
+   *  evento de poltrona, ou a leitura falhou (o cartão segue como antes). */
+  poltrona_min_price?: number | null;
+  /** Evento de poltrona sem nenhuma poltrona disponível (e com poltrona cadastrada): vira "Esgotado" (OS-477). */
+  poltrona_esgotada?: boolean;
+  /** A leitura das poltronas ainda não voltou: o cartão mostra um traço de carregando no lugar do preço (OS-477). */
+  poltrona_pendente?: boolean;
   /** Receita no valor de face (sem taxa, sem juro, sem cortesia). null = o cálculo falhou. */
   paid_revenue?: number | null;
   /** Vendidos de verdade: pago, sem cortesia. null = a contagem falhou. */
@@ -365,6 +373,77 @@ const SELECT_VITRINE = `
             escondido
           )
         `;
+
+// Evento de poltrona na vitrine (OS-477, 01/12/2026): o cartão não tem lote para
+// ler o "a partir de", então lê o menor preço das poltronas que o mapa deixa
+// comprar agora (status `available` e preço maior que zero, como o `hold_seats`
+// exige). Mesma marca que a página do evento usa para abrir o mapa. Só quem não
+// tem lote algum entra: evento de lote (inclusive híbrido) não muda.
+function eventoDePoltronaSemLote(e: Event): boolean {
+  return e.status === 'published' &&
+    (e.event_type === 'mesa' || e.event_type === 'hibrido') &&
+    !!e.table_map_id &&
+    e.seat_map_public !== false &&
+    (e.event_lots || []).filter((l) => !l.escondido).length === 0;
+}
+
+type PoltronasDoEvento = { minPrice: number | null; esgotada: boolean } | null;
+
+// Uma leitura pequena por evento de poltrona (costuma ser 0 a 2 na vitrine): uma
+// leitura junta de todos poderia passar de 1.000 linhas e cortar poltrona
+// disponível, virando "Esgotado" por engano. Falhou? null: o evento fica como
+// sempre foi (nunca um "Esgotado" por erro de leitura).
+async function lerPoltronasDoEvento(eventId: string): Promise<PoltronasDoEvento> {
+  try {
+    const [livres, todas] = await Promise.all([
+      (supabasePublic.from('event_seats') as any)
+        .select('base_price')
+        .eq('event_id', eventId)
+        .eq('status', 'available')
+        .gt('base_price', 0)
+        .order('base_price', { ascending: true })
+        .limit(1),
+      (supabasePublic.from('event_seats') as any)
+        .select('id', { count: 'exact', head: true })
+        .eq('event_id', eventId),
+    ]);
+    if (livres.error) throw livres.error;
+    if ((livres.data ?? []).length > 0) return { minPrice: Number(livres.data[0].base_price), esgotada: false };
+    if (todas.error) throw todas.error;
+    // Nenhuma disponível: só é "Esgotado" se o evento tem poltrona cadastrada.
+    return (todas.count ?? 0) > 0 ? { minPrice: null, esgotada: true } : null;
+  } catch (err) {
+    console.warn('[vitrine] preço das poltronas falhou', eventId, err);
+    return null;
+  }
+}
+
+// Põe o preço de poltrona nos eventos da vitrine SEM segurar o resto: a lista dos
+// eventos aparece na hora, como sempre, e o cartão de poltrona mostra um traço
+// de carregando (`poltrona_pendente`) até a leitura voltar (nunca "R$ 0,00").
+export function useVitrineComPoltronas(eventos: Event[] | undefined): Event[] | undefined {
+  const candidatos = (eventos ?? []).filter(eventoDePoltronaSemLote);
+  const ids = candidatos.map((e) => e.id).sort();
+  const { data, isLoading } = useQuery({
+    queryKey: ['vitrine-poltronas', ids],
+    enabled: ids.length > 0,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const lidas = await Promise.all(ids.map(lerPoltronasDoEvento));
+      return Object.fromEntries(ids.map((id, i) => [id, lidas[i]])) as Record<string, PoltronasDoEvento>;
+    },
+  });
+  return useMemo(() => {
+    if (!eventos || ids.length === 0) return eventos;
+    return eventos.map((e) => {
+      if (!ids.includes(e.id)) return e;
+      if (!data) return isLoading ? { ...e, poltrona_pendente: true } : e;
+      const lida = data[e.id];
+      if (!lida) return e;
+      return { ...e, poltrona_min_price: lida.minPrice, poltrona_esgotada: lida.esgotada };
+    });
+  }, [eventos, data, isLoading, ids.join(',')]);
+}
 
 export function usePublicEvents() {
   return useQuery({

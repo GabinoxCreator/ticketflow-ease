@@ -25,7 +25,8 @@ import EventCard from '@/components/EventCard';
 import { Button } from '@/components/ui/button';
 import NotFound from '@/pages/NotFound';
 import { supabasePublic } from '@/integrations/supabase/publicClient';
-import { usePublicEventsDoProdutor } from '@/hooks/useEvents';
+import { usePublicEventsDoProdutor, useVitrineComPoltronas } from '@/hooks/useEvents';
+import { Badge } from '@/components/ui/badge';
 import { eventoParaCard } from '@/lib/evento-para-card';
 import { formatEventDate, horaCurta } from '@/lib/eventTime';
 import type { EventData } from '@/data/mockEvents';
@@ -131,7 +132,17 @@ function ProximoEvento({ evento }: { evento: EventData }) {
             </span>
           </p>
           <div className="mt-auto flex items-end justify-between gap-4 pt-2">
-            {evento.gratuito ? (
+            {evento.precoPendente ? (
+              <div aria-busy="true">
+                <p className="text-xs text-muted-foreground">A partir de</p>
+                <div className="mt-1 h-8 w-28 rounded-md bg-muted animate-pulse" />
+              </div>
+            ) : evento.esgotado ? (
+              <div>
+                <p className="text-xs text-muted-foreground">Ingressos</p>
+                <Badge variant="destructive" className="mt-0.5 text-sm px-3 py-1">Esgotado</Badge>
+              </div>
+            ) : evento.gratuito ? (
               <div>
                 <p className="text-xs text-muted-foreground">Ingresso</p>
                 <p className="font-display text-2xl font-bold text-primary">Gratuito</p>
@@ -205,7 +216,9 @@ export default function ProdutorPublicoPage() {
   const slug = (slugProdutor || '').toLowerCase();
   const { data: produtor, isLoading: carregandoProdutor, isError } = useProdutorPublico(slug);
   const { data: eventos, isLoading: carregandoEventos } = usePublicEventsDoProdutor(produtor?.id);
-  const aVenda = useMemo(() => (eventos?.aVenda ?? []).map(eventoParaCard), [eventos]);
+  // Preço dos eventos de poltrona (OS-477): chega depois, sem segurar a lista.
+  const aVendaLidos = useVitrineComPoltronas(eventos?.aVenda);
+  const aVenda = useMemo(() => (aVendaLidos ?? []).map(eventoParaCard), [aVendaLidos]);
   const passados = (eventos?.passados ?? []) as EventoPassado[];
   const totalRealizados = eventos?.totalRealizados ?? 0;
   const [logoFalhou, setLogoFalhou] = useState(false);

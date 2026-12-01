@@ -100,7 +100,17 @@ const EventCard = ({ event, index = 0 }: EventCardProps) => {
 
             {/* Price */}
             <div className="flex items-center justify-between">
-              {event.gratuito ? (
+              {event.precoPendente ? (
+                <div aria-busy="true">
+                  <p className="text-xs text-muted-foreground">A partir de</p>
+                  <div className="mt-1 h-7 w-24 rounded-md bg-muted animate-pulse" />
+                </div>
+              ) : event.esgotado ? (
+                <div>
+                  <p className="text-xs text-muted-foreground">Ingressos</p>
+                  <Badge variant="destructive" className="mt-0.5 text-sm px-3 py-1">Esgotado</Badge>
+                </div>
+              ) : event.gratuito ? (
                 <div>
                   <p className="text-xs text-muted-foreground">Ingresso</p>
                   <p className="font-display font-bold text-xl text-primary">Gratuito</p>

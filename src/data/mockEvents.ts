@@ -18,6 +18,10 @@ export interface EventData {
   maxPrice: number;
   /** Só ingresso de R$ 0 à venda: o cartão diz "Ingresso gratuito" (OS-366). */
   gratuito?: boolean;
+  /** Evento de poltrona sem nenhuma poltrona disponível: o cartão diz "Esgotado" (OS-477). */
+  esgotado?: boolean;
+  /** Preço de poltrona ainda sendo lido: o cartão mostra um traço no lugar do preço (OS-477). */
+  precoPendente?: boolean;
   totalTickets: number;
   soldTickets: number;
   isHot: boolean;
