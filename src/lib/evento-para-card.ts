@@ -19,8 +19,17 @@ export function eventoParaCard(event: Event): EventData {
     // trava, o evento só com ele mostraria "a partir de R$ 0,00".
     : lots.filter((lot: any) => lot.is_active && !lot.retirada_publica && !isLotEnded(lot));
   const prices = activeLots.map((lot: any) => lot.price);
-  const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
-  const maxPrice = prices.length > 0 ? Math.max(...prices) : 0;
+  // Evento de poltrona (OS-477): sem lote, o "a partir de" é o menor preço de
+  // poltrona que dá para comprar agora (lido na vitrine, `poltrona_min_price`);
+  // sem nenhuma, "Esgotado". Evento com lote nunca entra aqui.
+  const dePoltrona = lots.length === 0 && typeof event.poltrona_min_price === 'number';
+  const esgotado = lots.length === 0 && event.poltrona_esgotada === true;
+  const minPrice = dePoltrona
+    ? event.poltrona_min_price as number
+    : prices.length > 0 ? Math.min(...prices) : 0;
+  const maxPrice = dePoltrona
+    ? event.poltrona_min_price as number
+    : prices.length > 0 ? Math.max(...prices) : 0;
   // Gratuito (OS-366, 03/11/2026): nenhum lote pago vivo (aberto ou a abrir,
   // não encerrado) e ao menos um lote vivo de R$ 0. O cartão diz "Ingresso
   // gratuito" em vez de "a partir de R$ 0,00". Evento sem lote vivo nenhum não
@@ -47,6 +56,8 @@ export function eventoParaCard(event: Event): EventData {
     minPrice,
     maxPrice,
     gratuito,
+    esgotado,
+    precoPendente: lots.length === 0 && event.poltrona_pendente === true,
     totalTickets,
     soldTickets,
     isHot: event.is_hot || false,
