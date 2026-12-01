@@ -26,7 +26,11 @@ export const ProdutorDoEvento = ({ eventId, eventTitle }: { eventId: string; eve
 
   // Samba do Nobre: mostra o nome da produtora, mas esconde os botões de
   // WhatsApp e e-mail (pedido do Gabriel em 26/10/2026).
-  const ocultaContatos = eventId === '9531ba56-5689-4a40-b880-11cb38a04c47';
+  // Bloquinho do Seu Moço: mesmo caso, botões escondidos a pedido do Gabriel (OS-480, 01/12/2026).
+  const ocultaContatos = [
+    '9531ba56-5689-4a40-b880-11cb38a04c47', // Samba do Nobre
+    '0c305971-421a-4310-911e-95b21ea94ff0', // Bloquinho do Seu Moço
+  ].includes(eventId);
 
   const whatsapp = ocultaContatos ? null : linkDoWhatsApp(produtor.phone, eventTitle);
   const email = ocultaContatos ? null : produtor.email?.trim() || null;
