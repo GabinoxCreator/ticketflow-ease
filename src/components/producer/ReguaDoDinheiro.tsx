@@ -58,6 +58,22 @@ const FRASES_DA_TAXA_DO_DINHEIRO = {
       : `Você deve ${formatBRL(deve)} à FestPag. Parte disso é a taxa das vendas em dinheiro (${formatBRL(taxa)}), que ficou com você.`,
 };
 
+/**
+ * As frases do Rende Mais e do aporte na régua (OS-418). Só aparecem quando há
+ * Rende Mais ou aporte descontado; sem eles a régua é a de sempre. ⚠️ Texto que o
+ * produtor lê: passa pelo Gabriel antes de subir (ficha OS-418, decisão 4).
+ */
+export const FRASES_DO_RENDE_MAIS_NA_REGUA = {
+  rendeMais: (valor: number) => ` Inclui ${formatBRL(valor)} do Rende Mais.`,
+  segurado: (valor: number) => ` Mais ${formatBRL(valor)} do Rende Mais entram depois do fim do evento.`,
+  aporte: (valor: number) => ` Já descontamos ${formatBRL(valor)} do aporte.`,
+  conta: (comRende: boolean, comAporte: boolean) =>
+    'A receber da FestPag = Vendido − Recebido direto por você' +
+    (comRende ? ' + Rende Mais' : '') +
+    (comAporte ? ' − Aporte descontado' : '') +
+    ' − Já pago.',
+};
+
 export interface NumerosDaRegua {
   /**
    * Valor dos ingressos para o produtor em toda venda paga (`order_producer_value`):
@@ -96,7 +112,34 @@ export interface NumerosDaRegua {
   aReceber: number | null;
   /** Repasses já transferidos. null = não deu para saber (mostra "—"). */
   jaPago: number | null;
+  /**
+   * Rende Mais (OS-418) que AINDA está no "A receber" (evento que acabou e não foi
+   * pago todo). É o da frase "Inclui". 0 ou ausente = sem frase.
+   */
+  rendeMais?: number;
+  /**
+   * Rende Mais que entrou na conta do evento (evento que acabou), pago ou não. É o da
+   * conta escrita ("+ Rende Mais"). Ausente = `rendeMais`.
+   */
+  rendeMaisNaConta?: number;
+  /**
+   * Rende Mais ainda segurado (evento que não acabou, decisão do Gabriel de 30/11):
+   * NÃO está em "A receber". 0 ou ausente = sem frase.
+   */
+  rendeMaisSegurado?: number;
+  /**
+   * Aporte já descontado (OS-418): já saiu de "A receber". 0 ou ausente = sem frase.
+   */
+  aporteDescontado?: number;
 }
+
+/** As frases do Rende Mais e do aporte, só quando há número na tela e valor a dizer. */
+const fraseDoRendeMais = (n: NumerosDaRegua) =>
+  n.aReceber == null
+    ? ''
+    : (n.rendeMais && n.rendeMais > 0.005 ? FRASES_DO_RENDE_MAIS_NA_REGUA.rendeMais(n.rendeMais) : '') +
+      (n.aporteDescontado && n.aporteDescontado > 0.005 ? FRASES_DO_RENDE_MAIS_NA_REGUA.aporte(n.aporteDescontado) : '') +
+      (n.rendeMaisSegurado && n.rendeMaisSegurado > 0.005 ? FRASES_DO_RENDE_MAIS_NA_REGUA.segurado(n.rendeMaisSegurado) : '');
 
 const valor = (n: number | null, carregando?: boolean) => (carregando || n == null ? '—' : formatBRL(n));
 
@@ -141,7 +184,9 @@ const LINHAS = (n: NumerosDaRegua) => [
           // que "já descontamos aqui": não há "aqui" na tela.
           (n.aReceber != null && (n.taxaNoAReceber ?? n.taxaDoDinheiro ?? 0) > 0
             ? FRASES_DA_TAXA_DO_DINHEIRO.aReceber(n.taxaNoAReceber ?? n.taxaDoDinheiro)
-            : ''),
+            : '') +
+          // OS-418: Rende Mais somado e aporte descontado, quando houver.
+          fraseDoRendeMais(n),
     icone: Banknote,
   },
   {
@@ -198,7 +243,10 @@ export function ReguaEmLista({ numeros, carregando }: { numeros: NumerosDaRegua;
         </div>
       ))}
       <p className="text-[11px] text-muted-foreground border-t pt-2">
-        A receber da FestPag = Vendido − Recebido direto por você − Já pago.
+        {FRASES_DO_RENDE_MAIS_NA_REGUA.conta(
+          (numeros.rendeMaisNaConta ?? numeros.rendeMais ?? 0) > 0.005,
+          (numeros.aporteDescontado ?? 0) > 0.005,
+        )}
       </p>
     </div>
   );

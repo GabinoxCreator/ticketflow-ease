@@ -13,7 +13,15 @@ export interface Caso {
   produtor: string;
   evento: string;
   dataEvento: string | null;
-  resumo: { base: number; pedidos_pagos: number; ja_pago: number; ja_pedido: number; disponivel: number } | null;
+  resumo: {
+    base: number; pedidos_pagos: number; ja_pago: number; ja_pedido: number; disponivel: number;
+    /** OS-418: já somado na base. Ausente (banco antes da OS-418) = 0. */
+    rende_mais?: number; rende_mais_percentual?: number;
+    /** OS-418: aporte já descontado, já fora da base. Ausente = 0. */
+    aporte_descontado?: number;
+    /** OS-418: Rende Mais segurado até o fim do evento, FORA da base. Ausente = 0. */
+    rende_mais_segurado?: number;
+  } | null;
   /**
    * Taxa das vendas em dinheiro na maquininha (OS-416): o comprador pagou junto com o
    * ingresso, ficou com o produtor e JÁ SAIU da base do resumo. 0 ou ausente = nada a dizer.
@@ -78,6 +86,16 @@ export function montarTexto(c: Caso): string {
     // linha, quem confere o número contra o painel do produtor acha que faltou dinheiro.
     const taxaDoDinheiro = Number(c.taxaDoDinheiro ?? 0);
     if (taxaDoDinheiro > 0) linhas.push(`Já sem ${dinheiro(taxaDoDinheiro)} de taxa das vendas em dinheiro, que ficou com o produtor`);
+    // OS-418: a base já vem com o Rende Mais somado e sem o aporte já descontado.
+    const rendeMais = Number(c.resumo.rende_mais ?? 0);
+    if (rendeMais > 0) {
+      const pct = Number(c.resumo.rende_mais_percentual ?? 0);
+      linhas.push(`Já com ${dinheiro(rendeMais)} de Rende Mais${pct > 0 ? ` (${String(pct).replace('.', ',')}%)` : ''}`);
+    }
+    const segurado = Number(c.resumo.rende_mais_segurado ?? 0);
+    if (segurado > 0) linhas.push(`Fora deste valor: ${dinheiro(segurado)} de Rende Mais, segurado até o fim do evento`);
+    const aporte = Number(c.resumo.aporte_descontado ?? 0);
+    if (aporte > 0) linhas.push(`Já sem ${dinheiro(aporte)} de aporte descontado`);
     if (Number(c.resumo.ja_pago) > 0) linhas.push(`Já repassado antes: ${dinheiro(c.resumo.ja_pago)}`);
     if (Number(c.resumo.disponivel) > 0) linhas.push(`Ainda não pedido: ${dinheiro(c.resumo.disponivel)}`);
     // Venda manual e dinheiro ficam de fora da base de propósito (regras de
