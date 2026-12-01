@@ -117,6 +117,10 @@ export default function FinanceiroEvento() {
                     taxaDoDinheiro: event.cashFee,
                     aReceber: event.available,
                     jaPago: event.paidOut,
+                    rendeMais: event.rendeMaisNoAReceber,
+                    rendeMaisNaConta: event.rendeMaisNoRepasse,
+                    rendeMaisSegurado: event.rendeMaisSegurado,
+                    aporteDescontado: event.aporteDescontado,
                   }}
                 />
               </CardContent>

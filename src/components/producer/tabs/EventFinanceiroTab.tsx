@@ -233,6 +233,9 @@ export function EventFinanceiroTab({ eventId }: Props) {
           // Membro da produtora que não é o dono não enxerga os repasses: "—", nunca um número errado.
           aReceber: doEvento ? doEvento.available : null,
           jaPago: doEvento ? doEvento.paidOut : null,
+          rendeMais: doEvento?.rendeMaisNoAReceber,
+          rendeMaisSegurado: doEvento?.rendeMaisSegurado,
+          aporteDescontado: doEvento?.aporteDescontado,
         }}
       />
 

@@ -34,6 +34,7 @@ import { atualizarMeuPin, useMeuPin, AVISO_PIN } from '@/lib/pinRepasse';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { ReguaEmCartoes } from '@/components/producer/ReguaDoDinheiro';
+import { RendeMaisEAporte } from '@/components/producer/RendeMaisEAporte';
 import { situacaoDoRepasse } from '@/lib/painelDoProdutor';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
@@ -256,8 +257,16 @@ export default function Financeiro() {
                   taxaNoAReceber: finance?.totals.cashFeeNoAReceber || 0,
                   aReceber: finance ? finance.totals.available : null,
                   jaPago: finance ? finance.totals.paidOut : null,
+                  rendeMais: finance?.totals.rendeMaisNoAReceber || 0,
+                  rendeMaisSegurado: finance?.totals.rendeMaisSegurado || 0,
+                  aporteDescontado: finance?.totals.aporteDescontado || 0,
                 }}
               />
+
+              {/* Rende Mais e aporte (OS-418): só aparece com adesão liberada pela casa ou com aporte. */}
+              {!financeLoading && finance && (
+                <RendeMaisEAporte eventos={finance.events} aportes={finance.aportes} />
+              )}
 
               {/* Saques pedidos (OS-408): antes só apareciam dentro de cada evento. */}
               {!financeLoading && (finance?.payouts.length ?? 0) > 0 && (

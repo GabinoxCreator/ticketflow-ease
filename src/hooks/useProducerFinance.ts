@@ -45,6 +45,46 @@ export interface EventFinance {
    * lote "Sem taxa", de `interest`. Com ela, `available` pode ser negativo (dívida).
    */
   cashFee: number;
+  /**
+   * Rende Mais que o evento já juntou (OS-418): parte da taxa da plataforma que
+   * volta ao produtor. Fica segurado com a FestPag até o fim do evento (decisão do
+   * Gabriel de 30/11) e só então entra em `net` e `available` (`rendeMaisNoRepasse`).
+   * 0 = sem Rende Mais (adesão desligada, que é o padrão).
+   */
+  rendeMais: number;
+  /** Parte do Rende Mais que já está em `net` (depois do fim do evento; pago ou não). */
+  rendeMaisNoRepasse: number;
+  /**
+   * Parte do Rende Mais que ainda está em `available` (falta pagar): só em evento com
+   * algo a receber, no máximo o próprio `available`. Evento quitado = 0.
+   */
+  rendeMaisNoAReceber: number;
+  /**
+   * Rende Mais segurado até o fim do evento (decisão do Gabriel de 30/11): NÃO está
+   * em `net` nem em `available`. 0 = nada segurado.
+   */
+  rendeMaisSegurado: number;
+  /** Último dia do evento ('aaaa-mm-dd'): o Rende Mais entra no repasse no dia seguinte. */
+  fimDoEvento: string | null;
+  /** Percentual do Rende Mais que vale para o evento hoje. 0 = sem Rende Mais. */
+  rendeMaisPct: number;
+  /**
+   * Aporte já descontado no repasse deste evento (OS-418). Já saiu de `net` e de
+   * `available`, como em `base_de_repasse`.
+   */
+  aporteDescontado: number;
+}
+
+/** Um aporte (adiantamento) da produtora, como o banco devolve ao painel (OS-418). */
+export interface AporteDoProdutor {
+  id: string;
+  valor: number;
+  taxaMensal: number;
+  concedidoEm: string;
+  eventId: string | null;
+  evento: string | null;
+  descontado: number;
+  saldoHoje: number;
 }
 
 export interface PayoutRow {
@@ -72,6 +112,8 @@ interface FinanceData {
   producerProfileId: string | null;
   events: EventFinance[];
   payouts: PayoutRow[];
+  /** Aportes da produtora (OS-418). Vazio = sem aporte (todas, por padrão). */
+  aportes: AporteDoProdutor[];
   totals: {
     gross: number;
     fee: number;
@@ -91,7 +133,77 @@ interface FinanceData {
      * estão devendo. A de evento devendo fica na linha do próprio evento (OS-416).
      */
     cashFeeNoAReceber: number;
+    /** Soma do Rende Mais que já entrou no repasse (eventos que acabaram, OS-418). */
+    rendeMais: number;
+    /** Soma do Rende Mais que ainda está no "A receber" (só eventos com algo a receber). */
+    rendeMaisNoAReceber: number;
+    /** Soma do Rende Mais ainda segurado (eventos que não acabaram). */
+    rendeMaisSegurado: number;
+    /** Soma do aporte já descontado nos eventos (OS-418). */
+    aporteDescontado: number;
+    /** Saldo devedor de hoje somando os aportes, com os juros até hoje (OS-418). */
+    aporteSaldo: number;
   };
+}
+
+interface RendeMaisDoEvento {
+  percentual: number;
+  rendeMais: number;
+  rendeMaisNoRepasse: number;
+  rendeMaisSegurado: number;
+  eventoAcabou: boolean;
+  fimDoEvento: string | null;
+  aporteDescontado: number;
+}
+
+/**
+ * Rende Mais e aporte da produtora logada (OS-418), lidos do banco
+ * (`meu_rende_mais_e_aporte`): a conta é a mesma do repasse, feita lá. Se a
+ * consulta falhar (função ainda não aplicada, rede), devolve vazio e o painel
+ * fica como antes; quem paga o repasse é o banco, que já soma e desconta certo.
+ */
+async function lerRendeMaisEAporte(): Promise<{
+  porEvento: Map<string, RendeMaisDoEvento>;
+  aportes: AporteDoProdutor[];
+}> {
+  const vazio = { porEvento: new Map<string, RendeMaisDoEvento>(), aportes: [] as AporteDoProdutor[] };
+  // A função é nova e ainda não está no types.ts gerado: chamada sem tipo.
+  // `bind`: o rpc usa o próprio client por dentro; solto, ele perde a referência.
+  const rpc = supabase.rpc.bind(supabase) as unknown as (
+    fn: string,
+  ) => Promise<{ data: unknown; error: unknown }>;
+  try {
+    const { data, error } = await rpc('meu_rende_mais_e_aporte');
+    if (error) return vazio;
+    const r = data as { ok?: boolean; eventos?: any[]; aportes?: any[] } | null;
+    if (!r?.ok) return vazio;
+    const porEvento = new Map<string, RendeMaisDoEvento>();
+    (r.eventos ?? []).forEach((e) => {
+      if (!e?.event_id) return;
+      porEvento.set(String(e.event_id), {
+        percentual: Number(e.percentual) || 0,
+        rendeMais: Number(e.rende_mais) || 0,
+        rendeMaisNoRepasse: Number(e.rende_mais_no_repasse) || 0,
+        rendeMaisSegurado: Number(e.rende_mais_segurado) || 0,
+        eventoAcabou: e.evento_acabou === true,
+        fimDoEvento: e.fim_do_evento ? String(e.fim_do_evento) : null,
+        aporteDescontado: Number(e.aporte_descontado) || 0,
+      });
+    });
+    const aportes: AporteDoProdutor[] = (r.aportes ?? []).map((a) => ({
+      id: String(a.id),
+      valor: Number(a.valor) || 0,
+      taxaMensal: Number(a.taxa_mensal) || 0,
+      concedidoEm: String(a.concedido_em ?? ''),
+      eventId: a.event_id ? String(a.event_id) : null,
+      evento: a.evento ?? null,
+      descontado: Number(a.descontado) || 0,
+      saldoHoje: Number(a.saldo_hoje) || 0,
+    }));
+    return { porEvento, aportes };
+  } catch {
+    return vazio;
+  }
 }
 
 interface Bucket {
@@ -205,6 +317,10 @@ export function useProducerFinance() {
         payouts = (data || []) as any as PayoutRow[];
       }
 
+      // 5b. Rende Mais e aporte (OS-418): só com adesão ligada pela casa ou com
+      // aporte. Sem eles, o mapa vem vazio e nada muda abaixo.
+      const { porEvento: rendeMaisPorEvento, aportes } = await lerRendeMaisEAporte();
+
       const paidByEvent = new Map<string, number>();
       payouts
         .filter((p) => p.status === 'paid' && p.event_id)
@@ -231,7 +347,13 @@ export function useProducerFinance() {
         // a taxa do dinheiro pode dar negativo (o produtor deve à FestPag).
         const cashOnline = cashOnlineByEvent.get(e.id) || 0;
         const cashFee = cashFeeByEvent.get(e.id) || 0;
-        const net = Math.max(0, on.net - cashOnline) - cashFee;
+        // OS-418: o Rende Mais entra (só depois do fim do evento; até lá fica
+        // segurado) e o aporte já descontado sai, como em base_de_repasse. Os
+        // valores vêm prontos do banco.
+        const rm = rendeMaisPorEvento.get(e.id);
+        const rendeMaisNoRepasse = rm?.rendeMaisNoRepasse ?? 0;
+        const aporteDescontado = rm?.aporteDescontado ?? 0;
+        const net = Math.max(0, on.net - cashOnline) - cashFee + rendeMaisNoRepasse - aporteDescontado;
         // O que sobra entre "bruto − taxa" e o valor do ingresso para o produtor:
         // o custo do cartão que o comprador pagou e, nos lotes "Sem taxa", a taxa
         // de serviço que o banco já tirou do produtor (OS-426). Precisa aparecer
@@ -239,6 +361,10 @@ export function useProducerFinance() {
         const interest = Math.max(0, gross - fee - (on.net + man.net));
         const receivedDirectly = man.net + cashOnline + cashFee;
         const paidOut = paidByEvent.get(e.id) || 0;
+        // Decisão do Gabriel de 16/11 ("Mostrar aos dois"): com taxa no dinheiro,
+        // a dívida aparece (negativo) em vez de virar R$ 0,00. Sem taxa no
+        // dinheiro fica como antes (trava em zero).
+        const available = cashFee > 0 ? net - paidOut : Math.max(0, net - paidOut);
         return {
           id: e.id,
           title: e.title,
@@ -248,10 +374,7 @@ export function useProducerFinance() {
           fee,
           net,
           paidOut,
-          // Decisão do Gabriel de 16/11 ("Mostrar aos dois"): com taxa no dinheiro,
-          // a dívida aparece (negativo) em vez de virar R$ 0,00. Sem taxa no
-          // dinheiro fica como antes (trava em zero).
-          available: cashFee > 0 ? net - paidOut : Math.max(0, net - paidOut),
+          available,
           grossOnline: on.gross,
           feeOnline: on.fee,
           netOnline: Math.max(0, on.net),
@@ -262,6 +385,13 @@ export function useProducerFinance() {
           interest,
           receivedDirectly,
           cashFee,
+          rendeMais: rm?.rendeMais ?? 0,
+          rendeMaisNoRepasse,
+          rendeMaisNoAReceber: available > 0.005 ? Math.min(rendeMaisNoRepasse, available) : 0,
+          rendeMaisSegurado: rm?.rendeMaisSegurado ?? 0,
+          fimDoEvento: rm?.fimDoEvento ?? null,
+          rendeMaisPct: rm?.percentual ?? 0,
+          aporteDescontado,
         };
       });
 
@@ -284,6 +414,10 @@ export function useProducerFinance() {
           acc.interest += e.interest;
           acc.receivedDirectly += e.receivedDirectly;
           acc.cashFee += e.cashFee;
+          acc.rendeMais += e.rendeMaisNoRepasse;
+          acc.rendeMaisNoAReceber += e.rendeMaisNoAReceber;
+          acc.rendeMaisSegurado += e.rendeMaisSegurado;
+          acc.aporteDescontado += e.aporteDescontado;
           return acc;
         },
         {
@@ -301,6 +435,11 @@ export function useProducerFinance() {
           receivedDirectly: 0,
           cashFee: 0,
           cashFeeNoAReceber: 0,
+          rendeMais: 0,
+          rendeMaisNoAReceber: 0,
+          rendeMaisSegurado: 0,
+          aporteDescontado: 0,
+          aporteSaldo: aportes.reduce((s, a) => s + a.saldoHoje, 0),
         }
       );
 
@@ -309,6 +448,7 @@ export function useProducerFinance() {
         producerProfileId,
         events: eventsFinance,
         payouts,
+        aportes,
         totals,
       };
     },
