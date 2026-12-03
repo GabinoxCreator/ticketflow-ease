@@ -8,7 +8,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import FacialCaptureFullscreen from '@/components/auth/FacialCaptureFullscreen';
 import FacialInviteModal from '@/components/auth/FacialInviteModal';
-import { registrarConviteFacial } from '@/lib/conviteFacialLog';
+import { registrarConviteFacial, type ConviteFacialOrigem } from '@/lib/conviteFacialLog';
 import { idadeEm, nascimentoDigitado, type MetaDaFacial } from '@/lib/facialObrigatoria';
 
 /*
@@ -32,6 +32,12 @@ type Passo = 'oferta' | 'idade' | 'convite' | 'camera' | 'sem' | 'feito';
 interface Props {
   cpf: string;
   onFim: () => void;
+  /** OS-482: a Minha Conta abre direto na idade (ou no convite), sem o "Ingresso é seu!". */
+  semOferta?: boolean;
+  /** De onde veio, para o registro do convite. Padrão 'login' (o aceite de ingresso). */
+  origem?: ConviteFacialOrigem;
+  /** Botão do fim. Padrão "Ver meus ingressos". */
+  rotuloFim?: string;
 }
 
 const mascaraData = (v: string) => {
@@ -41,18 +47,18 @@ const mascaraData = (v: string) => {
   return `${n.slice(0, 2)}/${n.slice(2, 4)}/${n.slice(4)}`;
 };
 
-export function FacialDepoisDoAceite({ cpf, onFim }: Props) {
+export function FacialDepoisDoAceite({ cpf, onFim, semOferta = false, origem = 'login', rotuloFim = 'Ver meus ingressos' }: Props) {
   const { user } = useAuth();
   const meta = (user?.user_metadata ?? {}) as MetaDaFacial;
   /* Data de adulto já informada (e não recusada pela base): pula a pergunta, como a etapa de sempre. */
   const jaTemIdade = !!meta.nascimento && meta.nascimento_conferido !== 'nao_confere' && idadeEm(meta.nascimento) >= 18;
-  const [passo, setPasso] = useState<Passo>('oferta');
+  const [passo, setPasso] = useState<Passo>(semOferta ? (jaTemIdade ? 'convite' : 'idade') : 'oferta');
   const [naoBateu, setNaoBateu] = useState(0);
   const mostrou = useRef(false);
   useEffect(() => {
     if (mostrou.current) return;
     mostrou.current = true;
-    registrarConviteFacial('mostrado', 'login');
+    registrarConviteFacial('mostrado', origem);
   }, []);
   const [data, setData] = useState('');
   const [erroData, setErroData] = useState<string | null>(null);
@@ -63,7 +69,7 @@ export function FacialDepoisDoAceite({ cpf, onFim }: Props) {
     try { await supabase.auth.updateUser({ data: dados }); } catch { /* segue */ }
   };
 
-  const agoraNao = () => { registrarConviteFacial('recusado', 'login'); onFim(); };
+  const agoraNao = () => { registrarConviteFacial('recusado', origem); onFim(); };
 
   const seguirDaIdade = async () => {
     const iso = nascimentoDigitado(data);
@@ -73,7 +79,7 @@ export function FacialDepoisDoAceite({ cpf, onFim }: Props) {
     try {
       if (idadeEm(iso) < 18) {
         await guardar({ nascimento: iso, nascimento_conferido: 'digitada', facial_saida: 'menor', facial_saida_em: new Date().toISOString() });
-        registrarConviteFacial('recusado', 'login:menor');
+        registrarConviteFacial('recusado', `${origem}:menor`);
         setSemMotivo('menor'); setPasso('sem');
         return;
       }
@@ -93,7 +99,7 @@ export function FacialDepoisDoAceite({ cpf, onFim }: Props) {
         setNaoBateu(vezes);
         if (vezes < 2) { setErroData('Essa data não confere com o seu CPF. Confira e tente de novo.'); return; }
         await guardar({ nascimento: iso, nascimento_conferido: 'nao_confere', facial_saida: 'idade_nao_conferida', facial_saida_em: new Date().toISOString() });
-        registrarConviteFacial('recusado', 'login:idade_nao_conferida');
+        registrarConviteFacial('recusado', `${origem}:idade_nao_conferida`);
         setSemMotivo('idade_nao_conferida'); setPasso('sem');
         return;
       }
@@ -107,7 +113,7 @@ export function FacialDepoisDoAceite({ cpf, onFim }: Props) {
   if (passo === 'camera') {
     return (
       <FacialCaptureFullscreen
-        onDone={() => { registrarConviteFacial('concluido', 'login'); setPasso('feito'); }}
+        onDone={() => { registrarConviteFacial('concluido', origem); setPasso('feito'); }}
         onSkip={() => setPasso('convite')}
       />
     );
@@ -176,7 +182,7 @@ export function FacialDepoisDoAceite({ cpf, onFim }: Props) {
                 ? 'Como você tem menos de 18 anos, não cadastramos o seu rosto. A sua entrada no evento é pelo QR do ingresso, que fica em Meus Ingressos.'
                 : 'Sem essa conferência, não cadastramos o seu rosto. A sua entrada no evento é pelo QR do ingresso, que fica em Meus Ingressos.'}
             </p>
-            <Button variant="hero" className="w-full h-12" onClick={onFim}>Ver meus ingressos</Button>
+            <Button variant="hero" className="w-full h-12" onClick={onFim}>{rotuloFim}</Button>
           </div>
         )}
 
@@ -185,7 +191,7 @@ export function FacialDepoisDoAceite({ cpf, onFim }: Props) {
             <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
             <h1 className="font-display font-bold text-xl">Facial cadastrada</h1>
             <p className="text-sm text-muted-foreground">No dia, é só olhar para a câmera na portaria. O QR do ingresso continua valendo.</p>
-            <Button variant="hero" className="w-full h-12" onClick={onFim}>Ver meus ingressos</Button>
+            <Button variant="hero" className="w-full h-12" onClick={onFim}>{rotuloFim}</Button>
           </div>
         )}
       </motion.div>

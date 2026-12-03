@@ -19,7 +19,8 @@
 import { supabase } from '@/integrations/supabase/client';
 
 export type ConviteFacialEvento = 'mostrado' | 'recusado' | 'concluido';
-export type ConviteFacialOrigem = 'compra' | 'login';
+// 'conta': o bloco "Minha facial" da Minha Conta (OS-482).
+export type ConviteFacialOrigem = 'compra' | 'login' | 'conta';
 /*
  * OS-343: com a chave da facial obrigatória ligada, a recusa só existe para quem
  * não pode ou não consegue fazer a foto, e o motivo vai junto na origem (a

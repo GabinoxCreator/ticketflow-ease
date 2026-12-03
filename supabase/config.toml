@@ -159,6 +159,11 @@ verify_jwt = false
 [functions.facial-enroll]
 verify_jwt = true
 
+# OS-482 (03/12/2026): "Apagar a minha facial" no perfil, sem excluir a conta.
+# Exige usuário logado: o alvo é sempre o dono do token (nunca o body).
+[functions.facial-apagar-minha]
+verify_jwt = true
+
 # A ação `abrir` roda no celular ANTES de existir sessão (o link chega pelo
 # WhatsApp), então a porta é pública e a ação `enviar` valida o usuário na mão,
 # pelo header. Ver o cabeçalho da função.

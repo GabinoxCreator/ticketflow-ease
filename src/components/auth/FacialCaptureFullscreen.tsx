@@ -37,6 +37,11 @@ interface FacialCaptureFullscreenProps {
   // A página do celular (`/facial/:token`) passa um cliente PRÓPRIO, só em memória,
   // para nunca tocar na sessão que o navegador já tenha.
   cliente?: SupabaseClient;
+  // OS-482: "Refazer a facial" no perfil. A foto nova entra no lugar da antiga e a
+  // FINALIDADE não muda (nem promove "só entrada" a pagamento, nem tira a
+  // autorização de quem já tinha): o corpo vai SEM `finalidade`, que a
+  // `facial-enroll` trata como "não mexe na marca".
+  manterFinalidade?: boolean;
 }
 
 // ESM + wasm do MediaPipe direto do CDN (sem dependência nova no bundle). Import
@@ -96,7 +101,7 @@ async function readEdgeError(error: unknown): Promise<string | null> {
   }
 }
 
-const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDone, onSkip, obrigatoria = false, cliente }) => {
+const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDone, onSkip, obrigatoria = false, cliente, manterFinalidade = false }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const detectorRef = useRef<MpFaceDetector | null>(null);
@@ -275,7 +280,9 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
     setStage('sending');
     try {
       const { data, error } = await (cliente ?? supabase).functions.invoke('facial-enroll', {
-        body: { photo_base64: photo, finalidade: obrigatoria ? 'entrada' : 'entrada_e_pagamento' },
+        body: manterFinalidade
+          ? { photo_base64: photo }
+          : { photo_base64: photo, finalidade: obrigatoria ? 'entrada' : 'entrada_e_pagamento' },
       });
       // Em status != 2xx o supabase-js entrega um erro genérico ("non-2xx status")
       // e guarda a resposta em error.context — é lá que está o nosso { error }
