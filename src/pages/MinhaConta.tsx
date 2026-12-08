@@ -4,7 +4,7 @@ import { Helmet } from 'react-helmet-async';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { User, Mail, MailWarning, Phone, Lock, Save, Loader2, Shield, Sparkles, CreditCard, Trash2 } from 'lucide-react';
+import { User, Mail, MailWarning, Phone, Lock, Save, Loader2, Shield, Sparkles, CreditCard, Trash2, Ticket, Store } from 'lucide-react';
 import { formatCPF, unformatCPF, validateCPF } from '@/utils/cpfValidator';
 import { toast } from 'sonner';
 
@@ -19,6 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { CanaisDeContato } from '@/components/conta/CanaisDeContato';
+import { MinhaFacial } from '@/components/conta/MinhaFacial';
 import { TEXTOS_CONTA } from '@/components/conta/textos';
 import { ehEmailInterno } from '@/lib/authV2';
 import { useAuth } from '@/contexts/AuthContext';
@@ -42,7 +43,7 @@ type ProfileFormData = z.infer<typeof profileSchema>;
 class RecadoParaCliente extends Error {}
 
 const MinhaConta = () => {
-  const { user, profile, refreshProfile, signOut } = useAuth();
+  const { user, profile, refreshProfile, signOut, userRole, isProdutor } = useAuth();
   const navigate = useNavigate();
   const [isUpdating, setIsUpdating] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -61,6 +62,10 @@ const MinhaConta = () => {
   };
   const semContatoConfirmado = !!profile && !contatos.email_confirmado_em && !contatos.whatsapp_confirmado_em;
   const temEmailDeVerdade = !!contatos.email && !ehEmailInterno(contatos.email);
+  // OS-482: o topo mostra o contato que a conta tem de verdade (conta só WhatsApp
+  // tem e-mail vazio no perfil) e o papel real da conta, não selos fixos.
+  const contatoDoTopo = temEmailDeVerdade ? { Icone: Mail, texto: contatos.email! } : profile?.whatsapp ? { Icone: Phone, texto: profile.whatsapp } : null;
+  const papel = userRole === 'admin' ? 'Administrador' : isProdutor ? 'Produtor' : 'Cliente';
 
   const handleDeleteAccount = async () => {
     setDeleting(true);
@@ -189,7 +194,7 @@ const MinhaConta = () => {
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[600px] h-[600px] bg-primary/10 rounded-full blur-[120px] pointer-events-none" />
         <div className="absolute top-40 right-0 w-[400px] h-[400px] bg-accent/10 rounded-full blur-[120px] pointer-events-none" />
 
-        <div className="container mx-auto px-4 max-w-5xl relative">
+        <div className="container mx-auto px-4 max-w-3xl relative">
           {/* Hero Profile Card */}
           <motion.div
             initial={{ opacity: 0, y: 20 }}
@@ -220,21 +225,30 @@ const MinhaConta = () => {
                     <h1 className="text-2xl sm:text-3xl font-display font-bold text-foreground mb-2 break-words">
                       {profile?.nome_completo || 'Usuário'}
                     </h1>
-                    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                      <div className="flex items-center gap-1.5">
-                        <Mail className="w-3.5 h-3.5" />
-                        <span className="break-all">{profile?.email}</span>
+                    {contatoDoTopo && (
+                      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <contatoDoTopo.Icone className="w-3.5 h-3.5 shrink-0" />
+                          <span className="break-all">{contatoDoTopo.texto}</span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2 mt-3">
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 mt-3">
                       <Badge variant="gradient" className="gap-1">
-                        <Shield className="w-3 h-3" />
-                        Cliente
-                      </Badge>
-                      <Badge variant="outline" className="border-primary/30 text-primary">
-                        Conta Ativa
+                        {isProdutor ? <Store className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
+                        {papel}
                       </Badge>
                     </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="mt-4 border-primary/30 text-primary hover:bg-primary/10 hover:text-primary"
+                      onClick={() => navigate('/meus-ingressos')}
+                    >
+                      <Ticket className="w-4 h-4 mr-2" />
+                      Meus ingressos
+                    </Button>
                   </div>
                 </div>
               </CardContent>
@@ -275,22 +289,33 @@ const MinhaConta = () => {
             </motion.div>
           )}
 
-          {/* Two-column grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Profile Section */}
+          {/* OS-482: uma coluna só, no celular e no computador: facial, dados, contato, segurança. */}
+          <div className="grid grid-cols-1 gap-6">
+            {/* Minha facial (OS-482) */}
             <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.08 }}
+            >
+              <MinhaFacial />
+            </motion.div>
+
+            {/* Profile Section (âncora da caixa "salve o CPF" do bloco da facial) */}
+            <motion.div
+              id="dados-pessoais"
+              className="scroll-mt-24"
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.1 }}
             >
-              <Card className="h-full border-border/50 bg-card/60 backdrop-blur-xl hover:border-primary/30 transition-colors duration-300">
+              <Card className="border-border/50 bg-card/60 backdrop-blur-xl hover:border-primary/30 transition-colors duration-300">
                 <CardHeader>
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-primary/20 to-accent/20 flex items-center justify-center border border-primary/20">
                       <User className="w-5 h-5 text-primary" />
                     </div>
                     <div>
-                      <CardTitle className="text-lg">Informações Pessoais</CardTitle>
+                      <CardTitle className="text-lg">Dados pessoais</CardTitle>
                       <CardDescription className="text-xs">
                         Atualize seus dados de perfil
                       </CardDescription>
@@ -435,7 +460,6 @@ const MinhaConta = () => {
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.15 }}
-              className="lg:col-span-2"
             >
               <CanaisDeContato abrirConfirmacao={abrirConfirmacao} />
             </motion.div>
@@ -446,7 +470,7 @@ const MinhaConta = () => {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.2 }}
             >
-              <Card className="h-full border-border/50 bg-card/60 backdrop-blur-xl hover:border-primary/30 transition-colors duration-300">
+              <Card className="border-border/50 bg-card/60 backdrop-blur-xl hover:border-primary/30 transition-colors duration-300">
                 <CardHeader>
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-primary/20 to-accent/20 flex items-center justify-center border border-primary/20">
