@@ -4473,6 +4473,74 @@ export type Database = {
         }
         Relationships: []
       }
+      vigia_estornos_conferencias: {
+        Row: {
+          achado: string | null
+          achado_em: string | null
+          conferido_em: string | null
+          do_resumo: boolean
+          estorno_da_casa: boolean
+          falhas: number
+          falhou_em: string | null
+          marcado_em: string | null
+          order_id: string
+          primeira_em: string
+          ultimo_erro: string | null
+          ultimo_status: string | null
+          vezes: number
+        }
+        ComputedFields: never
+        Insert: {
+          achado?: string | null
+          achado_em?: string | null
+          conferido_em?: string | null
+          do_resumo?: boolean
+          estorno_da_casa?: boolean
+          falhas?: number
+          falhou_em?: string | null
+          marcado_em?: string | null
+          order_id: string
+          primeira_em?: string
+          ultimo_erro?: string | null
+          ultimo_status?: string | null
+          vezes?: number
+        }
+        Update: {
+          achado?: string | null
+          achado_em?: string | null
+          conferido_em?: string | null
+          do_resumo?: boolean
+          estorno_da_casa?: boolean
+          falhas?: number
+          falhou_em?: string | null
+          marcado_em?: string | null
+          order_id?: string
+          primeira_em?: string
+          ultimo_erro?: string | null
+          ultimo_status?: string | null
+          vezes?: number
+        }
+        Relationships: []
+      }
+      vigia_estornos_estado: {
+        Row: {
+          id: number
+          inicio: string
+          resumo_enviado_em: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          id?: number
+          inicio?: string
+          resumo_enviado_em?: string | null
+        }
+        Update: {
+          id?: number
+          inicio?: string
+          resumo_enviado_em?: string | null
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -5520,6 +5588,68 @@ export type Database = {
       vigia_email_texto: {
         Args: { _agora: string; _desde: string; _s: Json; _tipo: string }
         Returns: string
+      }
+      vigia_estornos_da_vez: {
+        Args: { _dias_cartao: number; _dias_pix: number; _limite: number }
+        Returns: {
+          achado_anterior: string
+          conferido_em: string
+          created_at: string
+          customer_name: string
+          da_primeira_passada: boolean
+          event_id: string
+          evento: string
+          id: string
+          marcado_antes: boolean
+          na_janela: number
+          nunca_conferidos: number
+          payment_method: string
+          primeira_passada_falta: number
+          provider_transaction_id: string
+          status: string
+          total_amount: number
+          ultima_tentativa: string
+          ultimo_status: string
+        }[]
+      }
+      vigia_estornos_elegiveis: {
+        Args: { _dias_cartao: number; _dias_pix: number }
+        Returns: {
+          achado_anterior: string
+          conferido_em: string
+          created_at: string
+          customer_name: string
+          da_primeira_passada: boolean
+          event_id: string
+          evento: string
+          id: string
+          marcado_antes: boolean
+          payment_method: string
+          provider_transaction_id: string
+          status: string
+          total_amount: number
+          ultima_tentativa: string
+          ultimo_status: string
+        }[]
+      }
+      vigia_estornos_fechar_primeira_passada: {
+        Args: { _dias_cartao: number; _dias_pix: number; _prazo?: string }
+        Returns: Json
+      }
+      vigia_estornos_registrar: {
+        Args: {
+          _achado?: string
+          _da_casa?: boolean
+          _do_resumo?: boolean
+          _marcou?: boolean
+          _order_id: string
+          _status: string
+        }
+        Returns: undefined
+      }
+      vigia_estornos_registrar_falha: {
+        Args: { _motivo: string; _order_id: string }
+        Returns: undefined
       }
       vigia_gestao_texto: {
         Args: {
