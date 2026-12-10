@@ -110,9 +110,9 @@ export default function FinanceiroEvento() {
                 </div>
                 <ReguaEmLista
                   numeros={{
-                    vendido: event.netOnline + event.netManual,
-                    taxaDoComprador: event.fee,
-                    juro: event.interest,
+                    seuValor: event.seuValor,
+                    taxaEmbutida: event.taxaEmbutida,
+                    emPagamento: event.emPagamento,
                     recebidoDireto: event.receivedDirectly,
                     taxaDoDinheiro: event.cashFee,
                     aReceber: event.available,
