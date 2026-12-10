@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
-import { orderTicketNet, isCashOrder, taxaDoDinheiroDoPedido } from '@/lib/producerFinance';
-import { attachProducerValues } from '@/lib/orderProducerValues';
+import { orderTicketNet, isCashOrder, isReceivedDirectly, taxaDoDinheiroDoPedido } from '@/lib/producerFinance';
+import { attachProducerValues, fetchTaxaEmbutida } from '@/lib/orderProducerValues';
 
 export interface EventFinance {
   id: string;
@@ -64,6 +64,24 @@ export interface EventFinance {
    * em `net` nem em `available`. 0 = nada segurado.
    */
   rendeMaisSegurado: number;
+  /**
+   * Valor das vendas que passaram pela FestPag para o produtor (OS-499): o que ele
+   * tem com a casa antes da taxa do dinheiro, do Rende Mais e do aporte. Venda
+   * manual e dinheiro ficam fora (estão em `receivedDirectly`). É o "Seu valor" da
+   * régua: Vendas pela FestPag − Taxa FestPag embutida.
+   */
+  seuValor: number;
+  /**
+   * Taxa de serviço dos lotes "Sem taxa" que a FestPag retém (OS-499), só nas vendas
+   * que passaram pela casa (no dinheiro ela já é a `cashFee`). Vem do banco
+   * (`producer_order_fee_split`). null = o banco não respondeu (a régua mostra "—").
+   */
+  taxaEmbutida: number | null;
+  /**
+   * Repasses pedidos e ainda não pagos (`requested`): continuam em `available` até a
+   * baixa. A régua diz quanto do "A receber" já está em pagamento (OS-499).
+   */
+  emPagamento: number;
   /** Último dia do evento ('aaaa-mm-dd'): o Rende Mais entra no repasse no dia seguinte. */
   fimDoEvento: string | null;
   /** Percentual do Rende Mais que vale para o evento hoje. 0 = sem Rende Mais. */
@@ -128,6 +146,12 @@ interface FinanceData {
     interest: number;
     receivedDirectly: number;
     cashFee: number;
+    /** Soma de `seuValor` dos eventos (OS-499). */
+    seuValor: number;
+    /** Soma da taxa embutida dos eventos. null = o banco não respondeu (OS-499). */
+    taxaEmbutida: number | null;
+    /** Soma dos repasses pedidos e ainda não pagos (OS-499). */
+    emPagamento: number;
     /**
      * Parte de `cashFee` que já saiu do "A receber" do total: a dos eventos que não
      * estão devendo. A de evento devendo fica na linha do próprio evento (OS-416).
@@ -261,6 +285,9 @@ export function useProducerFinance() {
       const cashByEvent = new Map<string, number>();
       const cashOnlineByEvent = new Map<string, number>();
       const cashFeeByEvent = new Map<string, number>();
+      const taxaEmbutidaByEvent = new Map<string, number>();
+      // null = o banco não respondeu a taxa embutida (a régua mostra "—").
+      let taxaEmbutidaOk = true;
       if (eventIds.length > 0) {
         const { data: rawOrders, error: ordersError } = await supabase
           .from('orders')
@@ -273,6 +300,17 @@ export function useProducerFinance() {
         // de serviço que o produtor paga, OS-426) — a mesma conta que
         // request_payout usa para pagar.
         const orders = await attachProducerValues(rawOrders || []);
+        // OS-499: a taxa embutida (lotes "Sem taxa") só nas vendas que passaram pela
+        // FestPag. Na venda manual não há; no dinheiro da maquininha ela já é a
+        // taxa das vendas em dinheiro (OS-416) e contar aqui seria contar duas vezes.
+        const pelaCasa = orders.filter((o: any) => o.sale_origin !== 'courtesy' && !isReceivedDirectly(o));
+        const taxaPorPedido = await fetchTaxaEmbutida(pelaCasa.map((o: any) => o.id));
+        if (taxaPorPedido == null) taxaEmbutidaOk = false;
+        else
+          pelaCasa.forEach((o: any) => {
+            const t = taxaPorPedido.get(o.id) || 0;
+            if (t > 0) taxaEmbutidaByEvent.set(o.event_id, (taxaEmbutidaByEvent.get(o.event_id) || 0) + t);
+          });
         orders.forEach((o: any) => {
           if (o.sale_origin === 'courtesy') return; // cortesias não entram em receita
           const isManual = o.sale_origin === 'manual';
@@ -321,6 +359,14 @@ export function useProducerFinance() {
       // aporte. Sem eles, o mapa vem vazio e nada muda abaixo.
       const { porEvento: rendeMaisPorEvento, aportes } = await lerRendeMaisEAporte();
 
+      // Pedidos de repasse ainda não pagos: seguem no "A receber" até a baixa (OS-499).
+      const emPagamentoByEvent = new Map<string, number>();
+      payouts
+        .filter((p) => p.status === 'requested' && p.event_id)
+        .forEach((p) => {
+          emPagamentoByEvent.set(p.event_id!, (emPagamentoByEvent.get(p.event_id!) || 0) + Number(p.net_amount || 0));
+        });
+
       const paidByEvent = new Map<string, number>();
       payouts
         .filter((p) => p.status === 'paid' && p.event_id)
@@ -365,6 +411,9 @@ export function useProducerFinance() {
         // a dívida aparece (negativo) em vez de virar R$ 0,00. Sem taxa no
         // dinheiro fica como antes (trava em zero).
         const available = cashFee > 0 ? net - paidOut : Math.max(0, net - paidOut);
+        // OS-499: "Seu valor" = vendas pela FestPag já sem a taxa embutida, antes da
+        // taxa do dinheiro, do Rende Mais e do aporte (as frases da régua dizem esses).
+        const seuValor = Math.max(0, on.net - cashOnline);
         return {
           id: e.id,
           title: e.title,
@@ -392,6 +441,9 @@ export function useProducerFinance() {
           fimDoEvento: rm?.fimDoEvento ?? null,
           rendeMaisPct: rm?.percentual ?? 0,
           aporteDescontado,
+          seuValor,
+          taxaEmbutida: taxaEmbutidaOk ? Math.round((taxaEmbutidaByEvent.get(e.id) || 0) * 100) / 100 : null,
+          emPagamento: available > 0.005 ? Math.min(emPagamentoByEvent.get(e.id) || 0, available) : 0,
         };
       });
 
@@ -418,6 +470,9 @@ export function useProducerFinance() {
           acc.rendeMaisNoAReceber += e.rendeMaisNoAReceber;
           acc.rendeMaisSegurado += e.rendeMaisSegurado;
           acc.aporteDescontado += e.aporteDescontado;
+          acc.seuValor += e.seuValor;
+          acc.taxaEmbutida = acc.taxaEmbutida == null || e.taxaEmbutida == null ? null : acc.taxaEmbutida + e.taxaEmbutida;
+          acc.emPagamento += e.emPagamento;
           return acc;
         },
         {
@@ -439,6 +494,9 @@ export function useProducerFinance() {
           rendeMaisNoAReceber: 0,
           rendeMaisSegurado: 0,
           aporteDescontado: 0,
+          seuValor: 0,
+          taxaEmbutida: taxaEmbutidaOk ? 0 : null,
+          emPagamento: 0,
           aporteSaldo: aportes.reduce((s, a) => s + a.saldoHoje, 0),
         }
       );

@@ -249,9 +249,9 @@ export default function Financeiro() {
               <ReguaEmCartoes
                 carregando={financeLoading}
                 numeros={{
-                  vendido: (finance?.totals.netOnline || 0) + (finance?.totals.netManual || 0),
-                  taxaDoComprador: finance?.totals.fee || 0,
-                  juro: finance?.totals.interest || 0,
+                  seuValor: finance?.totals.seuValor || 0,
+                  taxaEmbutida: finance ? finance.totals.taxaEmbutida : null,
+                  emPagamento: finance?.totals.emPagamento || 0,
                   recebidoDireto: finance?.totals.receivedDirectly || 0,
                   taxaDoDinheiro: finance?.totals.cashFee || 0,
                   taxaNoAReceber: finance?.totals.cashFeeNoAReceber || 0,

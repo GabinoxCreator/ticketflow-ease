@@ -82,3 +82,40 @@ export async function fetchPaidOrdersWithProducerValue(
   }
   return attachProducerValues(rows);
 }
+
+/**
+ * Taxa embutida de cada pedido (OS-499, 10/12/2026): nos lotes "Sem taxa" quem paga
+ * a taxa de serviço é o produtor, e o banco já a tira do valor do ingresso. Aqui o
+ * painel pergunta QUANTO foi, para mostrar a taxa que a FestPag retém em vez de
+ * escondê-la. A conta é do banco (`producer_order_fee_split` = valor antes da taxa −
+ * `order_producer_value`), a mesma que paga o repasse.
+ *
+ * NÃO falha alto, ao contrário de `attachProducerValues`: a taxa embutida só explica
+ * a conta, não muda o que o produtor recebe. Se a função não responder (migration
+ * ainda não aplicada, rede), devolve null e a régua mostra "—" nesse número, com o
+ * resto da conta de pé.
+ */
+export async function fetchTaxaEmbutida(orderIds: string[]): Promise<Map<string, number> | null> {
+  const out = new Map<string, number>();
+  if (orderIds.length === 0) return out;
+  // A função é nova e ainda não está no types.ts gerado: chamada sem tipo.
+  // `bind`: o rpc usa o próprio client por dentro; solto, ele perde a referência.
+  const rpc = supabase.rpc.bind(supabase) as unknown as (
+    fn: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ data: unknown; error: unknown }>;
+  try {
+    for (let i = 0; i < orderIds.length; i += CHUNK) {
+      const ids = orderIds.slice(i, i + CHUNK);
+      const { data, error } = await rpc('producer_order_fee_split', { p_order_ids: ids });
+      if (error) return null;
+      for (const row of (data as { order_id: string; taxa_embutida: number | string | null }[]) || []) {
+        const v = Number(row.taxa_embutida);
+        if (Number.isFinite(v) && v > 0) out.set(row.order_id, v);
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}

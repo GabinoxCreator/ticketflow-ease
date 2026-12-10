@@ -6,7 +6,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/h
 import { supabase } from '@/integrations/supabase/client';
 import { useEventLots } from '@/hooks/useEventLots';
 import { useLotSales, sumLotSales } from '@/hooks/useLotSales';
-import { computeProducerFinance, isPaidStatus, orderTicketNet, saleOrigin } from '@/lib/producerFinance';
+import { computeProducerFinance, isCashOrder, isPaidStatus, orderTicketNet, saleOrigin } from '@/lib/producerFinance';
 import { attachProducerValues } from '@/lib/orderProducerValues';
 import { useProducerFinance } from '@/hooks/useProducerFinance';
 import { ReguaEmCartoes } from '@/components/producer/ReguaDoDinheiro';
@@ -127,6 +127,10 @@ export function EventFinanceiroTab({ eventId }: Props) {
     const paidNonCourtesy = allOrdersRaw.filter(o => isPaidStatus(o.status) && saleOrigin(o) !== 'courtesy');
     const onlineOrders = paidNonCourtesy.filter(o => saleOrigin(o) === 'online');
     const manualOrders = paidNonCourtesy.filter(o => saleOrigin(o) === 'manual');
+    // Dinheiro da venda física: ficou com o produtor (OS-499 diz isso na linha da física).
+    const dinheiroFisica = paidNonCourtesy
+      .filter(o => saleOrigin(o) === 'fisica' && isCashOrder(o))
+      .reduce((sum, o) => sum + orderTicketNet(o), 0);
 
     // Method breakdown for ONLINE orders — valor do ingresso (sem taxa)
     const byMethodOnline = new Map<string, { qty: number; total: number }>();
@@ -179,6 +183,7 @@ export function EventFinanceiroTab({ eventId }: Props) {
       // Recebido direto pelo produtor (venda manual + dinheiro): dentro das
       // vendas, fora do repasse (decisões do Gabriel, 18/08 e 02/09/2026)
       dinheiro: finance.dinheiro, dinheiroCount: finance.dinheiroCount,
+      dinheiroFisica,
       recebidoDireto: finance.recebidoDireto, recebidoDiretoCount: finance.recebidoDiretoCount,
       taxaDoDinheiro: finance.taxaDoDinheiro,
       repasse: finance.repasse,
@@ -225,9 +230,12 @@ export function EventFinanceiroTab({ eventId }: Props) {
       <ReguaEmCartoes
         carregando={financaLoading}
         numeros={{
-          vendido: doEvento ? doEvento.netOnline + doEvento.netManual : stats.total,
-          taxaDoComprador: doEvento ? doEvento.fee : null,
-          juro: doEvento?.interest,
+          // OS-499: a conta de cima para baixo. Sem o evento na finança (membro que não
+          // é o dono), o seu valor sai da conta local e a taxa embutida fica "—".
+          seuValor: doEvento ? doEvento.seuValor : stats.total - (stats.recebidoDireto - stats.taxaDoDinheiro),
+          taxaEmbutida: doEvento ? doEvento.taxaEmbutida : null,
+          emPagamento: doEvento?.emPagamento,
+          semAcessoAoRepasse: !!financa && !doEvento,
           recebidoDireto: doEvento ? doEvento.receivedDirectly : stats.recebidoDireto,
           taxaDoDinheiro: doEvento ? doEvento.cashFee : stats.taxaDoDinheiro,
           // Membro da produtora que não é o dono não enxerga os repasses: "—", nunca um número errado.
@@ -252,8 +260,18 @@ export function EventFinanceiroTab({ eventId }: Props) {
               )}
             </div>
             <div>
-              <p className="text-muted-foreground text-xs">Vendido</p>
+              <p className="text-muted-foreground text-xs">Vendido no total, valor para você</p>
               <p className="text-2xl font-bold tabular-nums break-words">{formatBRL(stats.total)}</p>
+              {/* OS-499 (revisão 1): este total está na base do "Seu valor" (já sem a taxa
+                  embutida) e soma o que o produtor recebeu direto. A frase separa as duas
+                  partes com os mesmos nomes da régua. A taxa do dinheiro não está em
+                  `stats.total`, por isso sai do recebido direto aqui. */}
+              {stats.recebidoDireto - stats.taxaDoDinheiro > 0.005 && (
+                <p className="text-xs text-muted-foreground">
+                  {formatBRL(stats.total - (stats.recebidoDireto - stats.taxaDoDinheiro))} pela FestPag (seu valor, já sem a taxa embutida)
+                  {' '}+ {formatBRL(stats.recebidoDireto - stats.taxaDoDinheiro)} recebido direto por você (dinheiro e venda manual), fora do repasse
+                </p>
+              )}
             </div>
           </div>
           <div className="border-t pt-3 space-y-1.5 text-sm">
@@ -268,7 +286,12 @@ export function EventFinanceiroTab({ eventId }: Props) {
             {stats.fisicaCount > 0 && (
               <div className="flex items-center gap-2">
                 <Store className="w-3.5 h-3.5 text-purple-600" />
-                <span>Venda Física (Totem/SmartPOS): <strong>{formatBRL(stats.fisica)}</strong> ({stats.fisicaCount} venda{stats.fisicaCount !== 1 ? 's' : ''})</span>
+                <span>
+                  Venda Física (Totem/SmartPOS): <strong>{formatBRL(stats.fisica)}</strong> ({stats.fisicaCount} venda{stats.fisicaCount !== 1 ? 's' : ''})
+                  {stats.dinheiroFisica > 0.005 && (
+                    <span className="text-muted-foreground"> · {formatBRL(stats.dinheiroFisica)} em dinheiro, ficou com você</span>
+                  )}
+                </span>
               </div>
             )}
           </div>
