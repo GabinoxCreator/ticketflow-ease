@@ -12,8 +12,13 @@ import { carregarProdutosDoPedido, type ProdutosDoPedido } from "./produtosDoPed
 export type OrderEmailSource =
   | "card_inline" | "polling" | "webhook" | "smartpos"
   | "marcel-check-pix" | "marcel-process-card" | "marcel-reconcile"
+  | "admin_resend"
   | (string & {});
 export const ORDER_EMAIL_KIND = "paid_confirmation" as const;
+// Reenvio pela casa (OS-498): cada reenvio é uma linha própria, com `kind` único
+// (`reenvio:<uuid>`), porque a trava UNIQUE(order_id, kind) barra um 2º
+// `paid_confirmation`. O 1º envio (compra) continua sendo o único `paid_confirmation`.
+export const ORDER_EMAIL_RESEND_PREFIX = "reenvio:" as const;
 
 // Ingressos do pedido que entram no e-mail. `deFora` tira alguns pelo id: na retirada
 // grátis com acompanhante (OS-364), o 2º ingresso é do acompanhante e vai para o e-mail
@@ -197,10 +202,21 @@ export async function sendOrderConfirmationEmailSafe(
   // supabase-js (2 / 2.57.2 / 2.117.2), e o tipo nominal do cliente de uma
   // versão não é atribuível ao da outra. Restringir aqui quebra o deno check.
   supabase: any,
-  args: { orderId: string; source: OrderEmailSource; deFora?: string[] },
+  args: {
+    orderId: string;
+    source: OrderEmailSource;
+    deFora?: string[];
+    // Só para o reenvio da casa (OS-498). Sem estes dois, tudo como sempre foi.
+    // `kind`: tem de começar com "reenvio:" (qualquer outro valor é ignorado e vale
+    // `paid_confirmation`). `para`: manda SÓ este envio para outro e-mail; o e-mail do
+    // pedido não muda e o texto continua dizendo a que e-mail os ingressos estão ligados.
+    kind?: string;
+    para?: string;
+  },
 ): Promise<OrderEmailResult> {
   const { orderId, source, deFora } = args;
-  const kind = ORDER_EMAIL_KIND;
+  const kind = args.kind && args.kind.startsWith(ORDER_EMAIL_RESEND_PREFIX) ? args.kind : ORDER_EMAIL_KIND;
+  const paraOutro = kind !== ORDER_EMAIL_KIND && args.para ? args.para.trim().toLowerCase() : null;
 
   try {
     // === 1) ATOMIC CLAIM ===
@@ -265,7 +281,9 @@ export async function sendOrderConfirmationEmailSafe(
 
     // E-mail interno de quem só tem WhatsApp (<cpf>@sem-email.festpag.digital) não
     // é destinatário: o ingresso dessa pessoa vai pelo WhatsApp (entregas_whatsapp).
-    if (!order.customer_email || /@sem-email\.festpag\.digital$/i.test(order.customer_email)) {
+    // Destino deste envio: o e-mail do pedido, ou (só no reenvio da casa) o que a casa digitou.
+    const destino: string | null = paraOutro ?? order.customer_email ?? null;
+    if (!destino || /@sem-email\.festpag\.digital$/i.test(destino)) {
       await supabase
         .from("order_email_notifications")
         .update({ status: "failed", error_code: "no_recipient", error_message: "missing customer_email" })
@@ -283,7 +301,7 @@ export async function sendOrderConfirmationEmailSafe(
           status: "failed",
           error_code: "missing_resend_key",
           error_message: "RESEND_API_KEY not configured",
-          recipient_email: order.customer_email,
+          recipient_email: destino,
         })
         .eq("id", claimId);
       log("missing_resend_key", { order_id: orderId });
@@ -407,7 +425,7 @@ export async function sendOrderConfirmationEmailSafe(
     const resend = new Resend(resendKey);
     const { data: sent, error: emailError } = await resend.emails.send({
       from: "FestPag <naoresponda@festpag.com.br>",
-      to: [order.customer_email],
+      to: [destino],
       subject: isCourtesy ? `Sua cortesia para ${eventTitle}` : `Pagamento confirmado — ${eventTitle}`,
       html,
       ...(attachments.length > 0 ? { attachments } : {}),
@@ -423,7 +441,7 @@ export async function sendOrderConfirmationEmailSafe(
           status: "failed",
           error_code: "resend_error",
           error_message: message,
-          recipient_email: order.customer_email,
+          recipient_email: destino,
         })
         .eq("id", claimId);
       log("resend_error", { order_id: orderId, error: message });
@@ -438,11 +456,11 @@ export async function sendOrderConfirmationEmailSafe(
         status: "sent",
         sent_at: new Date().toISOString(),
         resend_email_id: messageId,
-        recipient_email: order.customer_email,
+        recipient_email: destino,
       })
       .eq("id", claimId);
 
-    log("sent", { order_id: orderId, kind, source, to: maskEmail(order.customer_email), message_id: messageId });
+    log("sent", { order_id: orderId, kind, source, to: maskEmail(destino), message_id: messageId });
     return { ok: true, messageId };
   } catch (err) {
     const message = String((err as { message?: string })?.message ?? err ?? "unknown").slice(0, 500);

@@ -373,3 +373,8 @@ verify_jwt = false
 # mandamos o link por e-mail. Logado: quem manda é a sessão, nunca um id do navegador.
 [functions.ingresso-convidado]
 verify_jwt = true
+
+# Reenvio do e-mail do ingresso pela casa (OS-498): só admin (has_role no código),
+# pedido que já existe, sem pedido novo.
+[functions.admin-resend-order-email]
+verify_jwt = true

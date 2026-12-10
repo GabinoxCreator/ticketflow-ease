@@ -14,6 +14,7 @@ import { Order } from '@/hooks/useEventOrders';
 import { useOrderTickets } from '@/hooks/useOrderTickets';
 import { CancelManualSaleDialog } from '@/components/producer/CancelManualSaleDialog';
 import { CancelPaidOrderDialog } from '@/components/producer/CancelPaidOrderDialog';
+import { ReenviarIngressoButton } from '@/components/producer/admin/ReenviarIngressoButton';
 import { generateManualSaleTicketsPDF } from '@/utils/manualSaleTicketsPdf';
 import { formaDePagamento, situacaoDoIngresso, formatBRL as brl, SITUACAO_DO_PEDIDO } from '@/lib/painelDoProdutor';
 
@@ -199,6 +200,11 @@ export function OrderDetailDrawer({ order, open, onOpenChange, eventMeta }: Prop
                   ? <><Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> Gerando PDF…</>
                   : <><Download className="h-4 w-4 mr-1.5" /> Baixar ingressos (PDF)</>}
               </Button>
+            )}
+
+            {/* Reenviar o e-mail do ingresso (OS-498): só admin da casa, pedido pago com ingresso. */}
+            {order.status === 'paid' && hasTickets && (
+              <ReenviarIngressoButton orderId={order.id} emailDoPedido={order.customer_email} />
             )}
 
             {/* Cancelamento */}
