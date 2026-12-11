@@ -5329,6 +5329,13 @@ export type Database = {
         Returns: string[]
       }
       prepare_event_seats: { Args: { _event_id: string }; Returns: Json }
+      producer_order_fee_split: {
+        Args: { p_order_ids: string[] }
+        Returns: {
+          order_id: string
+          taxa_embutida: number
+        }[]
+      }
       producer_order_values: {
         Args: { p_order_ids: string[] }
         Returns: {
