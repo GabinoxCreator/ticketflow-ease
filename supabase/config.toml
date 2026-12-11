@@ -188,6 +188,13 @@ verify_jwt = false
 [functions.catraca-consulta]
 verify_jwt = false
 
+# Lista da catraca do Marcel (OS-501, 11/12/2026): só leitura, TODOS os ingressos
+# de um evento, um por linha, com o código do QR, para o sistema dele alimentar a
+# portaria. Servidor do Marcel, sem sessão, daí verify_jwt=false; autentica pelo
+# x-api-key == MARCEL_CHECKIN_KEY (fail-closed).
+[functions.catraca-ingressos]
+verify_jwt = false
+
 # Reenvio administrativo das faciais pendentes pro Marcel: chamada server-to-server
 # (cron/operação), sem sessão de usuário — daí verify_jwt=false. Autentica por
 # header x-api-key contra o secret FACIAL_RESYNC_KEY; sem o secret, recusa tudo.
