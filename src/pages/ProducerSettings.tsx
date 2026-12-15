@@ -176,7 +176,10 @@ export default function ProducerSettings() {
   }, [producerProfile]);
 
   useEffect(() => {
-    if (!effectiveProducerId) { setCapiConfigurado(false); return; }
+    // Trocou de produtor: o token digitado era do anterior e não pode ir junto.
+    setCapiToken('');
+    setCapiConfigurado(false);
+    if (!effectiveProducerId) return;
     let cancelado = false;
     supabase
       .rpc('has_meta_capi_token' as any, { _producer_profile_id: effectiveProducerId } as any)
