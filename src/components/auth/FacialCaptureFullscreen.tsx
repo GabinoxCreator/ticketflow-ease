@@ -42,6 +42,22 @@ interface FacialCaptureFullscreenProps {
   // autorização de quem já tinha): o corpo vai SEM `finalidade`, que a
   // `facial-enroll` trata como "não mexe na marca".
   manterFinalidade?: boolean;
+  // OS-540: a página de um cliente veste a câmera com as cores dele (o convite do Rio
+  // Bossa Nossa). SEM esta propriedade NADA muda: cada uso dela abaixo é "com tema, o
+  // do tema; sem tema, o de sempre". Cores em hexadecimal; os textos são opcionais e,
+  // com a tela obrigatória, o "Voltar" continua mandando. O aviso de foto sem
+  // reconhecimento ('no_face') fica com o texto de sempre.
+  tema?: {
+    corPrimaria: string; // botão principal e ícones
+    corFundo: string; // fundo da tela e letra do botão principal
+    corTexto?: string;
+    titulo?: string; // no lugar de "Acesso facial"
+    instrucao?: string; // "Posicione seu rosto"
+    dica?: string; // "Centralize dentro da moldura"
+    enquadrado?: string; // "Rosto centralizado"
+    sair?: string; // "Agora não", "Pular por enquanto" e "Continuar sem facial"
+    concluido?: string; // "Facial ativada!"
+  };
 }
 
 // ESM + wasm do MediaPipe direto do CDN (sem dependência nova no bundle). Import
@@ -101,7 +117,12 @@ async function readEdgeError(error: unknown): Promise<string | null> {
   }
 }
 
-const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDone, onSkip, obrigatoria = false, cliente, manterFinalidade = false }) => {
+const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDone, onSkip, obrigatoria = false, cliente, manterFinalidade = false, tema }) => {
+  // OS-540: sem `tema`, o botão principal é o degradê da casa e os ícones seguem `text-primary`.
+  const botaoPrincipal = tema
+    ? { variant: 'default' as const, style: { backgroundColor: tema.corPrimaria, color: tema.corFundo, boxShadow: 'none' } }
+    : { variant: 'hero' as const };
+  const corDoIcone = tema ? { color: tema.corPrimaria } : undefined;
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const detectorRef = useRef<MpFaceDetector | null>(null);
@@ -332,12 +353,15 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
   // pela página /login (sem modal). Para o Radix o portal continua "dentro" do
   // modal (o evento sobe pela árvore do React), então tocar aqui não fecha nada.
   return createPortal(
-    <div className="pointer-events-auto fixed inset-0 z-[100] flex flex-col bg-neutral-950 text-white">
+    <div
+      className="pointer-events-auto fixed inset-0 z-[100] flex flex-col bg-neutral-950 text-white"
+      style={tema ? { backgroundColor: tema.corFundo, color: tema.corTexto } : undefined}
+    >
       {/* topo */}
       <div className="relative z-20 flex items-center justify-between px-4 pt-[calc(env(safe-area-inset-top)+1rem)] pb-3">
         <div className="flex items-center gap-2 text-sm font-medium">
-          <ScanFace className="h-5 w-5 text-primary" />
-          Acesso facial
+          <ScanFace className="h-5 w-5 text-primary" style={corDoIcone} />
+          {tema?.titulo ?? 'Acesso facial'}
         </div>
         <button
           type="button"
@@ -390,7 +414,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
                     className="mx-auto flex w-fit items-center gap-2 rounded-full bg-emerald-500/90 px-4 py-1.5 text-sm font-medium"
                   >
                     <Check className="h-4 w-4" strokeWidth={3} />
-                    Rosto centralizado
+                    {tema?.enquadrado ?? 'Rosto centralizado'}
                   </motion.div>
                 ) : (
                   <motion.div
@@ -399,8 +423,8 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0 }}
                   >
-                    <p className="text-base font-semibold">Posicione seu rosto</p>
-                    <p className="text-sm text-white/70">Centralize dentro da moldura</p>
+                    <p className="text-base font-semibold">{tema?.instrucao ?? 'Posicione seu rosto'}</p>
+                    <p className="text-sm text-white/70">{tema?.dica ?? 'Centralize dentro da moldura'}</p>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -413,7 +437,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 px-8 text-center">
             <p className="text-sm text-white/80">{cameraError}</p>
             <Button type="button" variant="secondary" size="lg" onClick={handleClose}>
-              {obrigatoria ? 'Voltar' : 'Continuar sem facial'}
+              {obrigatoria ? 'Voltar' : (tema?.sair ?? 'Continuar sem facial')}
             </Button>
           </div>
         )}
@@ -444,7 +468,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-neutral-950/80 px-8 text-center">
             {stage === 'sending' ? (
               <>
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                <Loader2 className="h-8 w-8 animate-spin text-primary" style={corDoIcone} />
                 <p className="text-sm text-white/80">Salvando sua foto…</p>
               </>
             ) : (
@@ -456,7 +480,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
                 <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500">
                   <Check className="h-8 w-8" strokeWidth={3} />
                 </div>
-                <p className="text-lg font-semibold">Facial ativada!</p>
+                <p className="text-lg font-semibold">{tema?.concluido ?? 'Facial ativada!'}</p>
               </motion.div>
             )}
           </div>
@@ -469,7 +493,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
           <>
             <Button
               type="button"
-              variant="hero"
+              {...botaoPrincipal}
               size="lg"
               className="w-full gap-2"
               onClick={handleCapture}
@@ -483,7 +507,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
               onClick={handleClose}
               className="w-full text-sm text-white/60 transition-colors hover:text-white"
             >
-              {obrigatoria ? 'Voltar' : 'Agora não'}
+              {obrigatoria ? 'Voltar' : (tema?.sair ?? 'Agora não')}
             </button>
           </>
         )}
@@ -492,7 +516,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
           <>
             <Button
               type="button"
-              variant="hero"
+              {...botaoPrincipal}
               size="lg"
               className="w-full gap-2"
               onClick={handleConfirm}
@@ -515,7 +539,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
               onClick={handleClose}
               className="w-full text-sm text-white/60 transition-colors hover:text-white"
             >
-              {obrigatoria ? 'Voltar' : 'Pular por enquanto'}
+              {obrigatoria ? 'Voltar' : (tema?.sair ?? 'Pular por enquanto')}
             </button>
           </>
         )}
@@ -524,7 +548,7 @@ const FacialCaptureFullscreen: React.FC<FacialCaptureFullscreenProps> = ({ onDon
           <>
             <Button
               type="button"
-              variant="hero"
+              {...botaoPrincipal}
               size="lg"
               className="w-full gap-2"
               onClick={handleRetake}
