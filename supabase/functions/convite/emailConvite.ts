@@ -1,7 +1,8 @@
 // E-mail do CONVITE (OS-540, Rio Bossa Nossa). Funções puras: recebem os dados e devolvem
 // assunto e HTML. Nada aqui fala com banco, rede ou relógio.
 //
-// Visual do festival: fundo escuro, dourado e areia, com a arte entrando como imagem por
+// Visual do festival: fundo escuro, dourado e areia, e o convite num cartão claro com moldura
+// dourada (cara de convite impresso), com a arte entrando como imagem por
 // endereço (vem da campanha; trocar a arte não pede publicação). Tem texto de verdade
 // junto da imagem: e-mail só de imagem cai mais em spam.
 //
@@ -154,42 +155,111 @@ ${o.miolo}
 </html>`;
 }
 
+const DIAS_CURTOS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+/** Tinta do cartão claro do convite: o escuro do texto e o areia que se lê sobre o creme. */
+const TINTA = "#16222D";
+const AREIA_ESCURA = "#75603F";
+const CARTAO = "#FAF7F0";
+
+/**
+ * Os dias do convite como blocos ("SEX · 22 · JAN"), lado a lado. Até 4 dias; com mais
+ * que isso (ou data fora do formato) devolve vazio e o e-mail usa a frase por extenso.
+ * O dia da semana sai da própria data (conta pura, sem relógio).
+ */
+export function blocosDosDias(datas: string[], ouro: string): string {
+  const validas = [...new Set(datas.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+  if (validas.length === 0 || validas.length > 4) return "";
+  const celulas = validas.map((d, i) => {
+    const ano = Number(d.slice(0, 4));
+    const mes = Number(d.slice(5, 7));
+    const dia = Number(d.slice(8, 10));
+    const semana = DIAS_CURTOS[new Date(Date.UTC(ano, mes - 1, dia)).getUTCDay()] ?? "";
+    return `<td align="center" valign="top" style="padding:2px 18px;${i > 0 ? `border-left:1px solid ${ouro};` : ""}">
+                      <div style="font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;letter-spacing:3px;text-transform:uppercase;color:${AREIA_ESCURA};">${esc(semana)}</div>
+                      <div style="font-family:Georgia,'Times New Roman',serif;font-size:34px;line-height:40px;color:${TINTA};">${dia}</div>
+                      <div style="font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;letter-spacing:3px;text-transform:uppercase;color:${AREIA_ESCURA};">${esc(MESES_CURTOS[mes - 1] ?? "")}</div>
+                    </td>`;
+  });
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center"><tr>
+                    ${celulas.join("\n                    ")}
+                  </tr></table>`;
+}
+
+/** Um passo do "como vai ser": número dourado e duas linhas de texto. */
+function passo(n: number, titulo: string, texto: string, ouro: string, areia: string): string {
+  return `<tr>
+                <td valign="top" width="44" style="padding:0 0 18px 0;">
+                  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+                    <td align="center" valign="middle" width="30" height="30" style="width:30px;height:30px;border:1px solid ${ouro};border-radius:999px;font-family:Georgia,'Times New Roman',serif;font-size:15px;line-height:30px;color:${ouro};">${n}</td>
+                  </tr></table>
+                </td>
+                <td valign="top" style="padding:0 0 18px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:21px;color:${areia};">
+                  <strong style="display:block;font-size:15px;line-height:22px;color:${CLARO};font-weight:bold;">${titulo}</strong>
+                  ${texto}
+                </td>
+              </tr>`;
+}
+
+/**
+ * O e-mail do convite, com cara de convite impresso: a arte do festival em cima e um
+ * cartão claro com moldura dourada, o nome da pessoa, os dias, o botão e o link.
+ * Tabelas e estilo na própria linha, para abrir igual no Gmail e no Outlook.
+ */
 export function htmlConvite(o: DadosDoConvite): string {
   const ouro = cor(o.campanha.cor_primaria, OURO);
   const fundo = cor(o.campanha.cor_fundo, FUNDO);
   const areia = cor(o.campanha.cor_apoio, AREIA);
-  const nome = esc(primeiroNome(o.nomeDoConvidado));
+  const nomeInteiro = esc(String(o.nomeDoConvidado ?? "").trim().replace(/\s+/g, " "));
   const festival = esc(nomeNaFrase(o.campanha, o.textos));
-  const quando = String(o.textos?.quando ?? "").trim() || quandoDasDatas(o.datas);
+  const quandoProprio = String(o.textos?.quando ?? "").trim();
+  const blocos = quandoProprio ? "" : blocosDosDias(o.datas, ouro);
+  const quando = quandoProprio || (blocos ? "" : quandoDasDatas(o.datas));
   const local = String(o.campanha.local ?? "").trim();
   const url = urlSegura(o.url);
 
+  const fio = `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td width="44" height="2" bgcolor="${ouro}" style="width:44px;height:2px;background-color:${ouro};font-size:0;line-height:0;">&nbsp;</td></tr></table>`;
+
   const miolo = `${topoDoFestival(o.campanha, ouro, areia)}
-          <tr><td align="center" style="padding:34px 24px 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;letter-spacing:6px;text-transform:uppercase;color:${ouro};">Convite</td></tr>
-          <tr><td align="center" style="padding:16px 28px 0 28px;font-family:Georgia,'Times New Roman',serif;font-size:26px;line-height:34px;color:${CLARO};">
-            ${nome ? `${nome}, temos` : "Temos"} o prazer de convidar você para ${festival}.
+          <tr><td style="padding:22px 0 0 0;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${CARTAO}" style="background-color:${CARTAO};border-radius:18px;">
+              <tr><td style="padding:10px;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid ${ouro};border-radius:12px;">
+                  <tr><td align="center" style="padding:34px 22px 0 22px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;letter-spacing:7px;text-transform:uppercase;color:${AREIA_ESCURA};">Convite</td></tr>
+                  <tr><td align="center" style="padding:14px 22px 0 22px;">${fio}</td></tr>
+                  ${nomeInteiro ? `<tr><td align="center" style="padding:22px 22px 0 22px;font-family:Georgia,'Times New Roman',serif;font-style:italic;font-size:32px;line-height:40px;color:${TINTA};">${nomeInteiro}</td></tr>` : ""}
+                  <tr><td align="center" style="padding:${nomeInteiro ? "10px" : "22px"} 26px 0 26px;font-family:Georgia,'Times New Roman',serif;font-size:18px;line-height:27px;color:${TINTA};">
+                    ${nomeInteiro ? "temos" : "Temos"} o prazer de convidar você para <strong style="font-weight:bold;">${festival}</strong>.
+                  </td></tr>
+                  ${blocos ? `<tr><td align="center" style="padding:26px 10px 0 10px;">
+                  ${blocos}
+                  </td></tr>` : ""}
+                  ${quando ? `<tr><td align="center" style="padding:24px 22px 0 22px;font-family:Georgia,'Times New Roman',serif;font-size:20px;line-height:28px;color:${TINTA};">${esc(quando)}</td></tr>` : ""}
+                  ${local ? `<tr><td align="center" style="padding:14px 22px 0 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:21px;color:${AREIA_ESCURA};">${esc(local)}</td></tr>` : ""}
+                  <tr><td align="center" style="padding:30px 18px 0 18px;">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+                      <td align="center" bgcolor="${fundo}" style="background-color:${fundo};border-radius:999px;">
+                        <a href="${url}" target="_blank" style="display:inline-block;padding:17px 40px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:22px;font-weight:bold;color:${ouro};text-decoration:none;border-radius:999px;">Confirmar presença</a>
+                      </td>
+                    </tr></table>
+                  </td></tr>
+                  <tr><td align="center" style="padding:18px 22px 32px 22px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:19px;color:${AREIA_ESCURA};word-break:break-all;">
+                    Ou abra pelo link:<br /><a href="${url}" target="_blank" style="color:${TINTA};text-decoration:underline;">${esc(url)}</a>
+                  </td></tr>
+                </table>
+              </td></tr>
+            </table>
           </td></tr>
-          ${quando || local ? `<tr><td align="center" style="padding:18px 28px 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:22px;color:${areia};">
-            ${quando ? `<strong style="color:${CLARO};font-weight:bold;">${esc(quando)}</strong>` : ""}${quando && local ? "<br />" : ""}${esc(local)}
-          </td></tr>` : ""}
-          <tr><td align="center" style="padding:24px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:24px;color:${CLARO};">
-            Para confirmar a sua presença, toque no botão abaixo e informe nome, e-mail e celular.
+          <tr><td align="center" style="padding:34px 24px 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;letter-spacing:5px;text-transform:uppercase;color:${ouro};">Como vai ser</td></tr>
+          <tr><td style="padding:22px 28px 0 28px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              ${passo(1, "Confirme a sua presença", "Toque no botão e informe nome, e-mail e celular.", ouro, areia)}
+              ${passo(2, "Cadastre a sua facial, se quiser", "É opcional e só acontece com a sua autorização.", ouro, areia)}
+              ${passo(3, "No dia, é só chegar", "Com a facial, você entra olhando para o totem. O seu ingresso também leva um QR Code, como segunda opção de entrada.", ouro, areia)}
+            </table>
           </td></tr>
-          <tr><td align="center" style="padding:28px 24px 0 24px;">
-            <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-              <td align="center" bgcolor="${ouro}" style="background-color:${ouro};border-radius:999px;">
-                <a href="${url}" target="_blank" style="display:inline-block;padding:16px 38px;font-family:Arial,Helvetica,sans-serif;font-size:17px;font-weight:bold;color:${fundo};text-decoration:none;border-radius:999px;">Confirmar presença</a>
-              </td>
-            </tr></table>
-          </td></tr>
-          <tr><td align="center" style="padding:26px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:22px;color:${areia};">
-            Depois de confirmar, você pode cadastrar a sua facial e, no dia, entrar só olhando para o totem. O seu ingresso também leva um QR Code, como segunda opção de entrada.
-          </td></tr>
-          <tr><td align="center" style="padding:16px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:22px;color:${areia};">
-            Este convite é pessoal: o link vale para uma pessoa. Se não puder ir, avise pelo mesmo link.
-          </td></tr>
-          <tr><td align="center" style="padding:22px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;color:${areia};word-break:break-all;">
-            Se o botão não abrir, copie este endereço:<br /><a href="${url}" style="color:${areia};text-decoration:underline;">${esc(url)}</a>
+          <tr><td align="center" style="padding:8px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:20px;color:${areia};">
+            Este convite é pessoal e vale para uma pessoa.<br />Se não puder ir, avise pelo mesmo link.
           </td></tr>`;
 
   return moldura({
