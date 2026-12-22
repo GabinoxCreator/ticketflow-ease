@@ -40,6 +40,7 @@ const MeusIngressos = sobDemanda(() => import("./pages/MeusIngressos"));
 const TransferenciaIngresso = sobDemanda(() => import("./pages/TransferenciaIngresso"));
 const CortesiaLink = sobDemanda(() => import("./pages/CortesiaLink"));
 const LinkDeVenda = sobDemanda(() => import("./pages/LinkDeVenda"));
+const Convite = sobDemanda(() => import("./pages/Convite"));
 const MinhaConta = sobDemanda(() => import("./pages/MinhaConta"));
 const ColaboradoresManager = sobDemanda(() => import("./pages/ColaboradoresManager"));
 const ColaboradorLogin = sobDemanda(() => import("./pages/colaborador/ColaboradorLogin"));
@@ -164,6 +165,10 @@ const App = () => (
                     pessoa chega sem conta; a conta é pedida no "Comprar". Só a casa gera o
                     link (admin do evento), e o servidor cobra o que o link gravou. */}
                 <Route path="/link/:token" element={<LinkDeVenda />} />
+                {/* Convite com confirmação de presença (OS-540): PÚBLICA de propósito, o
+                    convidado não tem conta nem cria uma; quem identifica é o token do link.
+                    A página tem a cara do festival, sem o cabeçalho e o rodapé do site. */}
+                <Route path="/convite/:token" element={<Convite />} />
                 {/* Link de abertura de evento (OS-221): PÚBLICA de propósito, o produtor
                     ainda não tem conta; a última etapa pede para criar. */}
                 <Route path="/abrir-evento/:token" element={<AbrirEvento />} />

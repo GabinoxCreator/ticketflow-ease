@@ -385,3 +385,14 @@ verify_jwt = true
 # pedido que já existe, sem pedido novo.
 [functions.admin-resend-order-email]
 verify_jwt = true
+
+# Convite de convidados sem CPF e sem conta (OS-540, Rio Bossa Nossa). verify_jwt=false
+# porque o convidado não tem conta: quem o identifica é o token do link pessoal, com
+# limite de tentativas por rede e por link (falha fechado). Página /convite/<token>.
+[functions.convite]
+verify_jwt = false
+
+# O lado da casa no convite (OS-540): enviar os e-mails, reenviar e apagar a facial a
+# pedido. Só admin (has_role no código).
+[functions.convite-admin]
+verify_jwt = true
