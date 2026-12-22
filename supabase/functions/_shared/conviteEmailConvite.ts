@@ -47,6 +47,8 @@ export const FUNDO = "#0E1A24";
 export const CLARO = "#F4EDE1";
 
 const COR_OK = /^#[0-9a-fA-F]{6}$/;
+/** Endereço que pode ir dentro de url('...') num style: sem barra invertida, aspas, parênteses nem espaço. */
+const ARTE_DE_FUNDO_OK = /^https:\/\/[A-Za-z0-9._~:/?#@!$&*+,;=%-]+$/;
 const MESES = [
   "janeiro", "fevereiro", "março", "abril", "maio", "junho",
   "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
@@ -111,20 +113,44 @@ export function assuntoConvite(o: { campanha: VisualDaCampanha; textos?: TextosD
   return proprio || `Seu convite para ${nomeNaFrase(o.campanha, o.textos)}`;
 }
 
-/** Topo comum aos dois e-mails: patrocinador, logo (ou o nome) e a arte. */
+/**
+ * Topo comum aos dois e-mails: patrocinador e logo (ou o nome). A arte da campanha é a
+ * mesma que a página usa de FUNDO, então aqui ela também fica atrás da logo, num painel
+ * de cantos redondos. Até 22/12 ela entrava como imagem solta embaixo da logo e virava
+ * uma faixa apagada sem nada em cima (o Gabriel viu no primeiro convite de teste).
+ * Programa de e-mail que não desenha imagem de fundo (Outlook de computador) mostra o
+ * painel na cor de fundo da campanha, com a logo por cima: continua legível.
+ */
 export function topoDoFestival(campanha: VisualDaCampanha, ouro: string, areia: string): string {
   const logo = urlSegura(campanha.logo_url);
-  const arte = urlSegura(campanha.arte_url);
+  // A arte entra dentro de um `style` (url('...')), onde barra invertida, aspas e parênteses
+  // quebram o CSS. Só passa endereço com letras comuns de URL; o `&` segue valendo e sai
+  // escapado. Arte fora disso = e-mail sem arte, nunca CSS quebrado.
+  const arteCrua = urlSegura(campanha.arte_url);
+  const arte = ARTE_DE_FUNDO_OK.test(arteCrua) ? esc(arteCrua) : "";
   const nome = esc(campanha.nome);
+  const fundo = cor(campanha.cor_fundo, FUNDO);
   const patrocinador = String(campanha.patrocinador ?? "").trim();
-  return `
+  const marca = logo
+    ? `<img src="${logo}" alt="${nome}" width="220" style="display:inline-block;width:220px;max-width:70%;height:auto;border:0;outline:none;" />`
+    : `<span style="font-family:Georgia,'Times New Roman',serif;font-size:30px;line-height:36px;color:${ouro};">${nome}</span>`;
+  if (!arte) {
+    return `
           ${patrocinador ? `<tr><td align="center" style="padding:28px 24px 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:${areia};">${esc(patrocinador)}</td></tr>` : ""}
           <tr><td align="center" style="padding:${patrocinador ? "14px" : "28px"} 24px 0 24px;">
-            ${logo
-              ? `<img src="${logo}" alt="${nome}" width="220" style="display:inline-block;width:220px;max-width:70%;height:auto;border:0;outline:none;" />`
-              : `<span style="font-family:Georgia,'Times New Roman',serif;font-size:30px;line-height:36px;color:${ouro};">${nome}</span>`}
+            ${marca}
           </td></tr>
-          ${arte ? `<tr><td style="padding:24px 0 0 0;"><img src="${arte}" alt="${nome}" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;outline:none;" /></td></tr>` : ""}`;
+          `;
+  }
+  return `
+          <tr><td style="padding:12px 0 0 0;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${fundo}" background="${arte}" style="background-color:${fundo};background-image:url('${arte}');background-position:center center;background-size:cover;background-repeat:no-repeat;border-radius:18px;">
+              ${patrocinador ? `<tr><td align="center" style="padding:32px 24px 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:${CLARO};">${esc(patrocinador)}</td></tr>` : ""}
+              <tr><td align="center" style="padding:${patrocinador ? "14px" : "36px"} 24px 36px 24px;">
+                ${marca}
+              </td></tr>
+            </table>
+          </td></tr>`;
 }
 
 /** Moldura comum: fundo escuro, cartão de 600 px e o rodapé da FestPag. */
