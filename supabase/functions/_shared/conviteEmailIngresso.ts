@@ -15,7 +15,7 @@ import {
   AREIA, CLARO, FUNDO, OURO,
   cor, diaMes, esc, moldura, primeiroNome, quandoDasDatas, topoDoFestival, urlSegura,
   type TextosDaCampanha, type VisualDaCampanha,
-} from "./emailConvite.ts";
+} from "./conviteEmailConvite.ts";
 
 export interface IngressoDoConvidado {
   titulo: string;
