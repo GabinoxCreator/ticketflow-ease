@@ -764,6 +764,430 @@ export type Database = {
         }
         Relationships: []
       }
+      convite_campanhas: {
+        Row: {
+          arte_url: string | null
+          ativa: boolean
+          atualizado_em: string
+          cor_apoio: string
+          cor_fundo: string
+          cor_primaria: string
+          criado_em: string
+          dono_user_id: string | null
+          id: string
+          local: string | null
+          logo_url: string | null
+          nome: string
+          patrocinador: string | null
+          remetente_nome: string
+          responder_para: string | null
+          textos: NonNullable<Json>
+        }
+        ComputedFields: never
+        Insert: {
+          arte_url?: string | null
+          ativa?: boolean
+          atualizado_em?: string
+          cor_apoio?: string
+          cor_fundo?: string
+          cor_primaria?: string
+          criado_em?: string
+          dono_user_id?: string | null
+          id?: string
+          local?: string | null
+          logo_url?: string | null
+          nome: string
+          patrocinador?: string | null
+          remetente_nome: string
+          responder_para?: string | null
+          textos?: NonNullable<Json>
+        }
+        Update: {
+          arte_url?: string | null
+          ativa?: boolean
+          atualizado_em?: string
+          cor_apoio?: string
+          cor_fundo?: string
+          cor_primaria?: string
+          criado_em?: string
+          dono_user_id?: string | null
+          id?: string
+          local?: string | null
+          logo_url?: string | null
+          nome?: string
+          patrocinador?: string | null
+          remetente_nome?: string
+          responder_para?: string | null
+          textos?: NonNullable<Json>
+        }
+        Relationships: []
+      }
+      convite_convidados: {
+        Row: {
+          acompanhante_n: number
+          atualizado_em: string
+          cancelado_em: string | null
+          celular: string | null
+          codigo_entrada: string
+          confirmado_em: string | null
+          convite_envio_em: string | null
+          criado_em: string
+          dias: string[] | null
+          email: string | null
+          id: string
+          indicado_por: string | null
+          lembrete_whatsapp: boolean
+          lembrete_whatsapp_em: string | null
+          lista_id: string
+          nome: string
+          primeiro_toque_em: string | null
+          recusado_em: string | null
+          situacao: string
+          token: string
+          toques: number
+          ultimo_toque_em: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          acompanhante_n?: number
+          atualizado_em?: string
+          cancelado_em?: string | null
+          celular?: string | null
+          codigo_entrada?: string
+          confirmado_em?: string | null
+          convite_envio_em?: string | null
+          criado_em?: string
+          dias?: string[] | null
+          email?: string | null
+          id?: string
+          indicado_por?: string | null
+          lembrete_whatsapp?: boolean
+          lembrete_whatsapp_em?: string | null
+          lista_id: string
+          nome: string
+          primeiro_toque_em?: string | null
+          recusado_em?: string | null
+          situacao?: string
+          token?: string
+          toques?: number
+          ultimo_toque_em?: string | null
+        }
+        Update: {
+          acompanhante_n?: number
+          atualizado_em?: string
+          cancelado_em?: string | null
+          celular?: string | null
+          codigo_entrada?: string
+          confirmado_em?: string | null
+          convite_envio_em?: string | null
+          criado_em?: string
+          dias?: string[] | null
+          email?: string | null
+          id?: string
+          indicado_por?: string | null
+          lembrete_whatsapp?: boolean
+          lembrete_whatsapp_em?: string | null
+          lista_id?: string
+          nome?: string
+          primeiro_toque_em?: string | null
+          recusado_em?: string | null
+          situacao?: string
+          token?: string
+          toques?: number
+          ultimo_toque_em?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "convite_convidados_indicado_por_fkey"
+            columns: ["indicado_por"]
+            isOneToOne: false
+            referencedRelation: "convite_convidados"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "convite_convidados_lista_id_fkey"
+            columns: ["lista_id"]
+            isOneToOne: false
+            referencedRelation: "convite_listas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      convite_envios: {
+        Row: {
+          aberto_em: string | null
+          convidado_id: string
+          criado_em: string
+          destino: string
+          devolvido_em: string | null
+          entregue_em: string | null
+          enviado_em: string | null
+          enviado_por: string | null
+          erro: string | null
+          id: string
+          resend_id: string | null
+          situacao: string
+          tipo: string
+        }
+        ComputedFields: never
+        Insert: {
+          aberto_em?: string | null
+          convidado_id: string
+          criado_em?: string
+          destino: string
+          devolvido_em?: string | null
+          entregue_em?: string | null
+          enviado_em?: string | null
+          enviado_por?: string | null
+          erro?: string | null
+          id?: string
+          resend_id?: string | null
+          situacao?: string
+          tipo: string
+        }
+        Update: {
+          aberto_em?: string | null
+          convidado_id?: string
+          criado_em?: string
+          destino?: string
+          devolvido_em?: string | null
+          entregue_em?: string | null
+          enviado_em?: string | null
+          enviado_por?: string | null
+          erro?: string | null
+          id?: string
+          resend_id?: string | null
+          situacao?: string
+          tipo?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "convite_envios_convidado_id_fkey"
+            columns: ["convidado_id"]
+            isOneToOne: false
+            referencedRelation: "convite_convidados"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      convite_faciais: {
+        Row: {
+          aceite_em: string
+          aceite_ip: string | null
+          aceite_navegador: string | null
+          aceite_versao: string
+          apagada_em: string | null
+          apagada_por: string | null
+          assinatura: number[] | null
+          atualizado_em: string
+          convidado_id: string
+          criado_em: string
+          falha_motivo: string | null
+          foto_path: string | null
+          modelo: string | null
+          preparada_em: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          aceite_em: string
+          aceite_ip?: string | null
+          aceite_navegador?: string | null
+          aceite_versao: string
+          apagada_em?: string | null
+          apagada_por?: string | null
+          assinatura?: number[] | null
+          atualizado_em?: string
+          convidado_id: string
+          criado_em?: string
+          falha_motivo?: string | null
+          foto_path?: string | null
+          modelo?: string | null
+          preparada_em?: string | null
+        }
+        Update: {
+          aceite_em?: string
+          aceite_ip?: string | null
+          aceite_navegador?: string | null
+          aceite_versao?: string
+          apagada_em?: string | null
+          apagada_por?: string | null
+          assinatura?: number[] | null
+          atualizado_em?: string
+          convidado_id?: string
+          criado_em?: string
+          falha_motivo?: string | null
+          foto_path?: string | null
+          modelo?: string | null
+          preparada_em?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "convite_faciais_convidado_id_fkey"
+            columns: ["convidado_id"]
+            isOneToOne: true
+            referencedRelation: "convite_convidados"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      convite_ingressos: {
+        Row: {
+          ativo: boolean
+          convidado_id: string
+          criado_em: string
+          email_norm: string | null
+          event_id: string
+          id: string
+          order_id: string
+          ticket_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          ativo?: boolean
+          convidado_id: string
+          criado_em?: string
+          email_norm?: string | null
+          event_id: string
+          id?: string
+          order_id: string
+          ticket_id: string
+        }
+        Update: {
+          ativo?: boolean
+          convidado_id?: string
+          criado_em?: string
+          email_norm?: string | null
+          event_id?: string
+          id?: string
+          order_id?: string
+          ticket_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "convite_ingressos_convidado_id_fkey"
+            columns: ["convidado_id"]
+            isOneToOne: false
+            referencedRelation: "convite_convidados"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "convite_ingressos_event_id_fkey"
+            columns: ["event_id"]
+            isOneToOne: false
+            referencedRelation: "events"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "convite_ingressos_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "convite_ingressos_ticket_id_fkey"
+            columns: ["ticket_id"]
+            isOneToOne: true
+            referencedRelation: "tickets"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      convite_lista_eventos: {
+        Row: {
+          criado_em: string
+          event_id: string
+          id: string
+          lista_id: string
+          lot_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          criado_em?: string
+          event_id: string
+          id?: string
+          lista_id: string
+          lot_id: string
+        }
+        Update: {
+          criado_em?: string
+          event_id?: string
+          id?: string
+          lista_id?: string
+          lot_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "convite_lista_eventos_event_id_fkey"
+            columns: ["event_id"]
+            isOneToOne: false
+            referencedRelation: "events"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "convite_lista_eventos_lista_id_fkey"
+            columns: ["lista_id"]
+            isOneToOne: false
+            referencedRelation: "convite_listas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "convite_lista_eventos_lot_id_fkey"
+            columns: ["lot_id"]
+            isOneToOne: true
+            referencedRelation: "event_lots"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      convite_listas: {
+        Row: {
+          acompanhantes: number
+          ativa: boolean
+          campanha_id: string
+          criado_em: string
+          id: string
+          marca_dias: boolean
+          nome: string
+          tipo: string
+          token: string | null
+          toques: number
+        }
+        ComputedFields: never
+        Insert: {
+          acompanhantes?: number
+          ativa?: boolean
+          campanha_id: string
+          criado_em?: string
+          id?: string
+          marca_dias?: boolean
+          nome: string
+          tipo?: string
+          token?: string | null
+          toques?: number
+        }
+        Update: {
+          acompanhantes?: number
+          ativa?: boolean
+          campanha_id?: string
+          criado_em?: string
+          id?: string
+          marca_dias?: boolean
+          nome?: string
+          tipo?: string
+          token?: string | null
+          toques?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "convite_listas_campanha_id_fkey"
+            columns: ["campanha_id"]
+            isOneToOne: false
+            referencedRelation: "convite_campanhas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       credit_rate_versions: {
         Row: {
           adquirente: string
@@ -4555,6 +4979,11 @@ export type Database = {
         Returns: number
       }
       _conferir_pin: { Args: { _pin: string; _user_id: string }; Returns: Json }
+      _convite_ingressos: { Args: { _convidado_id: string }; Returns: Json }
+      _convite_qr: {
+        Args: { _codigo_entrada: string; _ingressos: Json }
+        Returns: string
+      }
       _eh_a_casa: { Args: Record<PropertyKey, never>; Returns: boolean }
       _evento_acabou: {
         Args: { _em?: string; _event_id: string }
@@ -4893,6 +5322,27 @@ export type Database = {
           motivo: string
         }[]
       }
+      convite_confirmar: {
+        Args: {
+          _celular: string
+          _dias?: string[]
+          _email: string
+          _lembrete_whatsapp?: boolean
+          _nome: string
+          _token: string
+        }
+        Returns: Json
+      }
+      convite_proximo_envio: {
+        Args: { _ids?: string[]; _lista_id: string; _por?: string }
+        Returns: Json
+      }
+      convite_recusar: { Args: { _token: string }; Returns: Json }
+      convite_reservar_reenvio: {
+        Args: { _convidado_id: string; _por?: string }
+        Returns: Json
+      }
+      convite_ver: { Args: { _tocar?: boolean; _token: string }; Returns: Json }
       create_seat_order: {
         Args: {
           _customer_cpf: string
