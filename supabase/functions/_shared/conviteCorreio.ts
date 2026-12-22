@@ -1,8 +1,12 @@
-// O envio dos e-mails do convite (OS-540): monta com as funções puras de `emailConvite.ts`
-// e `emailIngresso.ts`, manda pelo Resend e anda a linha em `convite_envios`.
-// Usado pelas duas edges: `convite` (o ingresso, na confirmação) e `convite-admin`
-// (o convite e os reenvios). ⚠️ O deploy da `convite-admin` leva junto os três arquivos
-// desta pasta que ela importa (`correio.ts`, `emailConvite.ts`, `emailIngresso.ts`).
+// O envio dos e-mails do convite (OS-540): monta com as funções puras de
+// `conviteEmailConvite.ts` e `conviteEmailIngresso.ts`, manda pelo Resend e anda a linha em
+// `convite_envios`. Usado pelas duas edges: `convite` (o ingresso, na confirmação) e
+// `convite-admin` (o convite e os reenvios).
+//
+// ⚠️ Mora em `_shared/` de propósito (22/12/2026): o deploy empacota só a pasta da própria
+// função e a `_shared/`. Quando estes três arquivos moravam em `convite/`, a `convite-admin`
+// não subiu ("Module not found"). Uma edge nunca importa arquivo da pasta de outra edge.
+// Mudou qualquer um dos três: redeploy das DUAS edges, pelo nome.
 //
 // Regras:
 //   • O registro é `convite_envios`, NUNCA `order_email_notifications` (o vigia do e-mail
@@ -11,8 +15,8 @@
 //     (`naoresponda@festpag.com.br`), então não há obra de DNS.
 //   • O QR Code é gerado aqui dentro e vai como anexo embutido. Nunca por serviço de fora.
 //   • Nada aqui lança, e nenhum log leva nome, e-mail, celular ou token.
-import { assuntoConvite, htmlConvite, type TextosDaCampanha, type VisualDaCampanha } from "./emailConvite.ts";
-import { assuntoIngresso, htmlIngresso } from "./emailIngresso.ts";
+import { assuntoConvite, htmlConvite, type TextosDaCampanha, type VisualDaCampanha } from "./conviteEmailConvite.ts";
+import { assuntoIngresso, htmlIngresso } from "./conviteEmailIngresso.ts";
 
 /** O que a função do banco `convite_ver` devolve quando acha o convidado. */
 export interface Visao {

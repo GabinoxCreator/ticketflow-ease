@@ -25,15 +25,15 @@
 //   • Facial sem aceite não entra: o servidor grava o aceite (versão do texto, data, IP e
 //     navegador) ANTES da foto. A foto vai para o cofre privado `facial-photos`, na pasta
 //     `convidados/`, e não sai daqui: nada para o Marcel, nada para a carteira.
-//   • O e-mail do ingresso é o do festival (`emailIngresso.ts`), registrado em
+//   • O e-mail do ingresso é o do festival (`_shared/conviteEmailIngresso.ts`), registrado em
 //     `convite_envios`. Nunca `sendOrderConfirmationEmailSafe`.
 //   • Log sem dado pessoal: nem nome, nem e-mail, nem celular, nem token, nem IP.
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
 import { checkRateLimit, getClientIp } from "../_shared/rateLimit.ts";
 import { normalizarNomePessoa, validarNomePessoa } from "../_shared/nomePessoa.ts";
-import { quandoDasDatas } from "./emailConvite.ts";
-import { enviarIngresso, type Visao } from "./correio.ts";
+import { quandoDasDatas } from "../_shared/conviteEmailConvite.ts";
+import { enviarIngresso, type Visao } from "../_shared/conviteCorreio.ts";
 
 const SYSTEM_ACTOR = "95628c4a-8040-44ed-83c5-d6a5b8793926";
 const BUCKET = "facial-photos";

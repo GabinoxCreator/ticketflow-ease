@@ -29,7 +29,7 @@
 // Log sem dado pessoal: só ids e contagens.
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
-import { enviarConvite, enviarIngresso, type Visao } from "../convite/correio.ts";
+import { enviarConvite, enviarIngresso, type Visao } from "../_shared/conviteCorreio.ts";
 
 const BUCKET = "facial-photos";
 // Uma chamada não passa disto: o tempo máximo de uma edge no plano não foi conferido,
