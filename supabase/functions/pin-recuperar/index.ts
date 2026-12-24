@@ -24,7 +24,7 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.2';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '../_shared/rateLimit.ts';
-import { criarEEnviarCodigo, conferirCodigo, VALIDADE_MIN } from '../_shared/codigoAcesso.ts';
+import { criarEEnviarCodigo, conferirCodigo, codigoRecusado, VALIDADE_MIN } from '../_shared/codigoAcesso.ts';
 import { ehEmailInterno } from '../_shared/emailInterno.ts';
 import { assuntoCodigoPin, htmlCodigoPin } from '../_shared/emailCodigo.ts';
 import { maskEmail } from '../_shared/pii.ts';
@@ -102,8 +102,8 @@ serve(async (req) => {
       const rl = await checkRateLimit(admin, `pin:recuperar:${uid}`, 10, 900, 900);
       if (!rl.allowed) return rateLimitResponse(rl, corsHeaders);
 
-      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''));
-      if (!c.ok) return json({ ok: false, erro: c.erro, tentativasRestantes: c.tentativasRestantes });
+      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''), ip);
+      if (!c.ok) return codigoRecusado(c, corsHeaders, 200);
       // O código tem que ser deste usuário, deste propósito e do e-mail guardado de agora.
       if (c.desafio.proposito !== 'pin' || c.desafio.user_id !== uid || c.desafio.destino !== destino) {
         return json({ ok: false, erro: 'desafio_nao_confere' });

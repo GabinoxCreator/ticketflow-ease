@@ -23,7 +23,7 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.2';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '../_shared/rateLimit.ts';
-import { criarEEnviarCodigo, conferirCodigo, type Canal } from '../_shared/codigoAcesso.ts';
+import { criarEEnviarCodigo, conferirCodigo, codigoRecusado, type Canal } from '../_shared/codigoAcesso.ts';
 import { ehEmailInterno } from '../_shared/emailInterno.ts';
 import { buscarContas } from '../_shared/contasV2.ts';
 import { maskEmail } from '../_shared/pii.ts';
@@ -91,8 +91,8 @@ serve(async (req) => {
       const rl = await checkRateLimit(admin, `canal:confirmar:${uid}`, 10, 900, 900);
       if (!rl.allowed) return rateLimitResponse(rl, corsHeaders);
 
-      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''));
-      if (!c.ok) return json({ ok: false, erro: c.erro, tentativasRestantes: c.tentativasRestantes }, 400);
+      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''), ip);
+      if (!c.ok) return codigoRecusado(c, corsHeaders, 400);
       if (c.desafio.proposito !== 'canal' || c.desafio.user_id !== uid) return json({ ok: false, erro: 'desafio_nao_confere' }, 400);
 
       const agora = new Date().toISOString();
