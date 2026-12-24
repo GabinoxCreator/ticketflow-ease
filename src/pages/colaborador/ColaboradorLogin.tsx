@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, ArrowRight, Loader2, AlertCircle } from 'lucide-react';
 import logoFestpag from '@/assets/logo-festpag.png';
 import { motion } from 'framer-motion';
@@ -15,9 +15,10 @@ function ColaboradorLoginConteudo() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
 
+  // Já entrou: <Navigate>, nunca navigate() aqui. O roteador ignora o navigate()
+  // chamado enquanto a tela monta, e a página ficava em branco (OS-584).
   if (isAuthenticated) {
-    navigate('/colaborador/eventos', { replace: true });
-    return null;
+    return <Navigate to="/colaborador/eventos" replace />;
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
