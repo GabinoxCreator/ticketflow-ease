@@ -2490,6 +2490,43 @@ export type Database = {
         }
         Relationships: []
       }
+      lgpd_limpezas: {
+        Row: {
+          aviso_enviado_em: string | null
+          aviso_erro: string | null
+          aviso_pedido_id: number | null
+          aviso_tentativas: number
+          contagens: NonNullable<Json>
+          erros: NonNullable<Json>
+          id: number
+          rodou_em: string
+          tipo: string
+        }
+        ComputedFields: never
+        Insert: {
+          aviso_enviado_em?: string | null
+          aviso_erro?: string | null
+          aviso_pedido_id?: number | null
+          aviso_tentativas?: number
+          contagens?: NonNullable<Json>
+          erros?: NonNullable<Json>
+          id?: never
+          rodou_em?: string
+          tipo?: string
+        }
+        Update: {
+          aviso_enviado_em?: string | null
+          aviso_erro?: string | null
+          aviso_pedido_id?: number | null
+          aviso_tentativas?: number
+          contagens?: NonNullable<Json>
+          erros?: NonNullable<Json>
+          id?: never
+          rodou_em?: string
+          tipo?: string
+        }
+        Relationships: []
+      }
       links_de_venda: {
         Row: {
           cancelado_em: string | null
@@ -5301,6 +5338,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: Json
       }
+      conferir_codigo_de_acesso: {
+        Args: { _desafio: string; _hash: string; _ip: string }
+        Returns: Json
+      }
       conferir_meu_pin: { Args: { _pin: string }; Returns: Json }
       confirm_lot_sale: {
         Args: { _lot_id: string; _qty: number }
@@ -5614,10 +5655,7 @@ export type Database = {
       }
       json_ou_nulo: { Args: { _texto: string }; Returns: Json }
       ler_segredo: { Args: { _nome: string }; Returns: string }
-      lgpd_retention_sweep: {
-        Args: Record<PropertyKey, never>
-        Returns: undefined
-      }
+      lgpd_retention_sweep: { Args: Record<PropertyKey, never>; Returns: Json }
       link_de_venda_ver: { Args: { _token: string }; Returns: Json }
       link_e_de_pagina: { Args: { _slug: string }; Returns: boolean }
       lista_pela_pagina: { Args: { _slug: string }; Returns: Json }
@@ -5626,7 +5664,9 @@ export type Database = {
         Args: { _cpf: string; _event_id: string }
         Returns: {
           email: string
+          email_mascarado: string
           name: string
+          nome_mascarado: string
           source: string
           whatsapp: string
         }[]
@@ -6133,6 +6173,7 @@ export type Database = {
         Returns: Json
       }
       vigiar_gestao: { Args: { _agora?: string }; Returns: Json }
+      vigiar_limpeza_lgpd: { Args: { _teste?: boolean }; Returns: Json }
       vigiar_relogio_do_pix: { Args: Record<PropertyKey, never>; Returns: Json }
     }
     Enums: {
