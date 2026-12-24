@@ -6,14 +6,15 @@
  *
  * Regras que não se negociam:
  *   · O código nunca é gravado nem logado — só `sha256(id:código)`.
- *   · Vale 10 minutos. Cinco erros queimam o desafio (é preciso pedir outro).
- *   · Pedir código tem limite por destino (3 em 15 min) e por IP (10 em 15 min),
+ *   · Vale 10 minutos. Cinco erros queimam o desafio (é preciso pedir outro), e um endereço de
+ *     internet que erra demais, somando todos os códigos, espera (`conferir_codigo_de_acesso`).
+ *   · Pedir código tem limite por destino (3 em 15 min) e por IP (`REDE`, folgado),
  *     fail-closed pelo `check_rate_limit` que o checkout já usa.
  *   · Um pedido novo para o mesmo destino/propósito apaga os anteriores em aberto.
  *   · Quem chama é sempre uma edge com service role (`auth_codigos` não tem
  *     política: pela API pública ninguém lê nem escreve).
  */
-import { checkRateLimit, type RateLimitResult } from './rateLimit.ts';
+import { checkRateLimit, rateLimitResponse, type RateLimitResult } from './rateLimit.ts';
 import { enviarCodigoWhatsApp, mascararNumero } from './whatsapp.ts';
 import { assuntoCodigo, htmlCodigo } from './emailCodigo.ts';
 import { generateOtpCode } from './otp.ts';
@@ -27,7 +28,18 @@ export const VALIDADE_MIN = 10;
  * senha. A prova reabre o relógio.
  */
 export const JANELA_PROVA_MIN = 15;
-export const MAX_TENTATIVAS = 5;
+
+/*
+ * Teto por endereço de internet, em 10 minutos (OS-554, 24/12/2026). O Wi-Fi do evento e a
+ * operadora de celular põem a fila inteira atrás do mesmo endereço: com 10 códigos em 15 min,
+ * a 11ª pessoa da fila ficava 30 min sem conseguir criar conta. Os mesmos números do link de
+ * cortesia (OS-313): `sensivel` para o que manda código, confere senha ou procura conta;
+ * `geral` para a porta da edge. A trava apertada continua por e-mail (3 em 15 min) e por
+ * conta (5 senhas em 15 min).
+ * ⚠️ Mudou aqui: redeploy de `auth-codigo`, `auth-identificar`, `auth-canal` e `pin-recuperar`
+ * juntas. O contador `codigo:ip` é um só para todas: a que ficar na versão velha bloqueia as outras.
+ */
+export const REDE = { sensivel: 40, geral: 400, janelaS: 600, bloqueioS: 300 } as const;
 
 export type Proposito = 'cadastro' | 'login' | 'canal' | 'reset' | 'pin';
 export type Canal = 'whatsapp' | 'email';
@@ -63,9 +75,14 @@ export type Desafio = {
   nome: string | null;
 };
 
-export type ResultadoConferencia =
-  | { ok: true; desafio: Desafio }
-  | { ok: false; erro: 'nao_encontrado' | 'expirado' | 'queimado' | 'codigo_invalido' | 'nao_provado'; tentativasRestantes?: number };
+export type CodigoRecusado = {
+  ok: false;
+  erro: 'nao_encontrado' | 'expirado' | 'queimado' | 'codigo_invalido' | 'nao_provado' | 'rate_limited' | 'rate_limit_unavailable';
+  tentativasRestantes?: number;
+  /** Só quando o endereço errou demais, ou o banco não respondeu. */
+  rateLimit?: RateLimitResult;
+};
+export type ResultadoConferencia = { ok: true; desafio: Desafio } | CodigoRecusado;
 
 async function sha256Hex(texto: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
@@ -112,7 +129,7 @@ export async function criarEEnviarCodigo(admin: any, pedido: PedidoDeCodigo): Pr
 
   const rlDestino = await checkRateLimit(admin, `codigo:${pedido.canal}:${destino}`, 3, 900, 1800);
   if (!rlDestino.allowed) return { ok: false, erro: rlDestino.unavailable ? 'rate_limit_unavailable' : 'rate_limited', rateLimit: rlDestino };
-  const rlIp = await checkRateLimit(admin, `codigo:ip:${pedido.ip}`, 10, 900, 1800);
+  const rlIp = await checkRateLimit(admin, `codigo:ip:${pedido.ip}`, REDE.sensivel, REDE.janelaS, REDE.bloqueioS);
   if (!rlIp.allowed) return { ok: false, erro: rlIp.unavailable ? 'rate_limit_unavailable' : 'rate_limited', rateLimit: rlIp };
 
   // Um pedido novo invalida os anteriores em aberto para o mesmo destino/propósito.
@@ -162,32 +179,36 @@ const desafioDaLinha = (row: any): Desafio => ({
 });
 
 /*
- * Confere o código e devolve a linha, SEM fechar nada — quem chama decide se
- * queima (`conferirCodigo`) ou se guarda a prova (`provarCodigo`). A contagem
- * de tentativas mora aqui, numa cópia só: é a trava contra força bruta e não
- * pode divergir entre os dois caminhos.
+ * Confere o código SEM fechar nada: quem chama decide se queima (`conferirCodigo`) ou se guarda
+ * a prova (`provarCodigo`). Quem compara e conta é o banco, numa operação só
+ * (`conferir_codigo_de_acesso`, OS-554): as 5 tentativas de cada código e o teto de códigos
+ * ERRADOS por endereço de internet, um contador só para todas as edges. Contar aqui, depois de
+ * comparar, deixava dezenas de chamadas ao mesmo tempo conferirem antes de a conta subir.
+ * Barrado pelo teto, a resposta é a mesma com o código certo, o errado ou o que não existe, e o
+ * código da pessoa continua valendo. Banco fora do ar: recusa (nunca confere sem contar).
  */
-async function bateOCodigo(admin: any, desafioId: string, codigo: string):
-  Promise<{ ok: true; row: any } | { ok: false; erro: 'nao_encontrado' | 'expirado' | 'queimado' | 'codigo_invalido'; tentativasRestantes?: number }> {
+async function bateOCodigo(admin: any, desafioId: string, codigo: string, ip: string):
+  Promise<{ ok: true; desafio: Desafio } | CodigoRecusado> {
+  const id = String(desafioId ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return { ok: false, erro: 'nao_encontrado' };
   const digitos = String(codigo ?? '').replace(/\D/g, '');
-  const { data: row, error } = await admin.from('auth_codigos')
-    .select(COLUNAS).eq('id', desafioId).maybeSingle();
-  if (error || !row) return { ok: false, erro: 'nao_encontrado' };
-  if (row.usado_em) return { ok: false, erro: 'queimado' };
-  if (new Date(row.expira_em).getTime() < Date.now()) return { ok: false, erro: 'expirado' };
-
-  const bate = digitos.length === 6 && (await sha256Hex(`${row.id}:${digitos}`)) === row.codigo_hash;
-  if (!bate) {
-    const tentativas = (row.tentativas ?? 0) + 1;
-    const queimar = tentativas >= MAX_TENTATIVAS;
-    await admin.from('auth_codigos')
-      .update({ tentativas, ...(queimar ? { usado_em: new Date().toISOString() } : {}) })
-      .eq('id', row.id);
-    return queimar
-      ? { ok: false, erro: 'queimado' }
-      : { ok: false, erro: 'codigo_invalido', tentativasRestantes: MAX_TENTATIVAS - tentativas };
+  const { data, error } = await admin.rpc('conferir_codigo_de_acesso', {
+    _desafio: id, _hash: await sha256Hex(`${id}:${digitos}`), _ip: ip,
+  });
+  if (error || !data) {
+    console.error('[CODIGO] não conferiu', error?.message ?? 'sem resposta');
+    return { ok: false, erro: 'rate_limit_unavailable', rateLimit: { allowed: false, retryAfter: 60, unavailable: true } };
   }
-  return { ok: true, row };
+  if (data.ok) return { ok: true, desafio: desafioDaLinha(data.desafio) };
+  if (data.erro === 'muitos_erros') return { ok: false, erro: 'rate_limited', rateLimit: { allowed: false, retryAfter: data.espere } };
+  return { ok: false, erro: data.erro, ...(data.restantes ? { tentativasRestantes: data.restantes } : {}) };
+}
+
+/** A resposta de quando o código não passou: 429/503 do teto, ou o motivo com o status da edge. */
+export function codigoRecusado(r: CodigoRecusado, corsHeaders: Record<string, string>, status: number): Response {
+  if (r.rateLimit) return rateLimitResponse(r.rateLimit, corsHeaders);
+  return new Response(JSON.stringify({ ok: false, erro: r.erro, tentativasRestantes: r.tentativasRestantes }),
+    { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 }
 
 /** Fecha o desafio, mas só se ainda estava aberto (duas abas ao mesmo tempo → uma ganha). */
@@ -200,11 +221,11 @@ async function queimar(admin: any, id: string): Promise<boolean> {
 }
 
 /** Confere o código e queima na mesma hora. É o caminho do login, do reset e do canal. */
-export async function conferirCodigo(admin: any, desafioId: string, codigo: string): Promise<ResultadoConferencia> {
-  const r = await bateOCodigo(admin, desafioId, codigo);
+export async function conferirCodigo(admin: any, desafioId: string, codigo: string, ip: string): Promise<ResultadoConferencia> {
+  const r = await bateOCodigo(admin, desafioId, codigo, ip);
   if (!r.ok) return r;
-  if (!(await queimar(admin, r.row.id))) return { ok: false, erro: 'queimado' };
-  return { ok: true, desafio: desafioDaLinha(r.row) };
+  if (!(await queimar(admin, r.desafio.id))) return { ok: false, erro: 'queimado' };
+  return r;
 }
 
 /*
@@ -212,18 +233,18 @@ export async function conferirCodigo(admin: any, desafioId: string, codigo: stri
  * vem antes da senha. Estica o prazo (ver JANELA_PROVA_MIN) para a pessoa ter
  * tempo de escolher a senha sem perder o que já provou.
  */
-export async function provarCodigo(admin: any, desafioId: string, codigo: string): Promise<ResultadoConferencia> {
-  const r = await bateOCodigo(admin, desafioId, codigo);
+export async function provarCodigo(admin: any, desafioId: string, codigo: string, ip: string): Promise<ResultadoConferencia> {
+  const r = await bateOCodigo(admin, desafioId, codigo, ip);
   if (!r.ok) return r;
   const { data } = await admin.from('auth_codigos')
     .update({
       provado_em: new Date().toISOString(),
       expira_em: new Date(Date.now() + JANELA_PROVA_MIN * 60 * 1000).toISOString(),
     })
-    .eq('id', r.row.id).is('usado_em', null)
+    .eq('id', r.desafio.id).is('usado_em', null)
     .select('id').maybeSingle();
   if (!data) return { ok: false, erro: 'queimado' };
-  return { ok: true, desafio: desafioDaLinha(r.row) };
+  return r;
 }
 
 /*

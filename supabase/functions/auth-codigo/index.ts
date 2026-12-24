@@ -45,7 +45,7 @@ import { checkRateLimit, getClientIp, rateLimitResponse } from '../_shared/rateL
 import { validateCPF, unformatCPF } from '../_shared/cpf.ts';
 import { validarNomePessoa, normalizarNomePessoa } from '../_shared/nomePessoa.ts';
 import { normalizarNumeroBr } from '../_shared/whatsapp.ts';
-import { criarEEnviarCodigo, conferirCodigo, provarCodigo, consumirProva, ehEmailInterno, type Canal } from '../_shared/codigoAcesso.ts';
+import { criarEEnviarCodigo, conferirCodigo, provarCodigo, consumirProva, codigoRecusado, ehEmailInterno, REDE, type Canal } from '../_shared/codigoAcesso.ts';
 import { buscarNomePeloCpf } from '../_shared/docCpf.ts';
 import { classificarIdentificador, resolverContas, buscarContas, canaisDaConta, type Conta } from '../_shared/contasV2.ts';
 import { maskEmail } from '../_shared/pii.ts';
@@ -136,11 +136,16 @@ async function emailDeAuth(admin: any, userId: string): Promise<string | null> {
   return data.user.email;
 }
 
-/** Senha errada demais = bloqueio, por conta e por IP. Fail-closed. */
-async function limiteDeSenha(admin: any, userId: string, ip: string) {
+/**
+ * Senha errada demais = bloqueio, por conta e por IP. Fail-closed. Quem já provou o código do
+ * e-mail (`ip` nulo) só passa pela trava da conta: a senha dela já foi conferida no pedido, e
+ * barrar ali pelo IP queimava o código de quem estava na fila.
+ */
+async function limiteDeSenha(admin: any, userId: string, ip: string | null) {
   const rlConta = await checkRateLimit(admin, `senha:conta:${userId}`, 5, 900, 1800);
   if (!rlConta.allowed) return rateLimitResponse(rlConta, corsHeaders);
-  const rlIp = await checkRateLimit(admin, `senha:ip:${ip}`, 20, 900, 1800);
+  if (ip === null) return null;
+  const rlIp = await checkRateLimit(admin, `senha:ip:${ip}`, REDE.sensivel, REDE.janelaS, REDE.bloqueioS);
   if (!rlIp.allowed) return rateLimitResponse(rlIp, corsHeaders);
   return null;
 }
@@ -166,8 +171,16 @@ serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body?.acao ?? '');
 
-    const rlIp = await checkRateLimit(admin, `auth-codigo:ip:${ip}`, 40, 900, 900);
+    const rlIp = await checkRateLimit(admin, `auth-codigo:ip:${ip}`, REDE.geral, REDE.janelaS, REDE.bloqueioS);
     if (!rlIp.allowed) return rateLimitResponse(rlIp, corsHeaders);
+
+    // Os `pedir_*` respondem se um CPF ou e-mail tem conta: o mesmo teto do `auth-identificar`, e não
+    // o geral, que deixaria um endereço perguntar por 400 CPFs a cada 10 min (OS-554). Os
+    // `confirmar_*` conferem o código antes de procurar a conta, e não respondem isso.
+    if (acao.startsWith('pedir_')) {
+      const rlPedir = await checkRateLimit(admin, `pedir:ip:${ip}`, REDE.sensivel, REDE.janelaS, REDE.bloqueioS);
+      if (!rlPedir.allowed) return rateLimitResponse(rlPedir, corsHeaders);
+    }
 
     // ------------------------------------------------------------------ cadastro
     if (acao === 'pedir_cadastro') {
@@ -209,8 +222,8 @@ serve(async (req) => {
       if (lido.erro) return lido.erro;
       const { cpf, email, canal } = lido.dados!;
 
-      const c = await provarCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''));
-      if (!c.ok) return json({ ok: false, erro: c.erro, tentativasRestantes: c.tentativasRestantes }, 400);
+      const c = await provarCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''), ip);
+      if (!c.ok) return codigoRecusado(c, corsHeaders, 400);
       const d = c.desafio;
 
       // O desafio tem de ser deste CPF, deste canal e deste destino. O
@@ -239,9 +252,9 @@ serve(async (req) => {
        */
       const codigoDigitado = String(body?.codigo ?? '').trim();
       const c = codigoDigitado
-        ? await conferirCodigo(admin, String(body?.desafioId ?? ''), codigoDigitado)
+        ? await conferirCodigo(admin, String(body?.desafioId ?? ''), codigoDigitado, ip)
         : await consumirProva(admin, String(body?.desafioId ?? ''));
-      if (!c.ok) return json({ ok: false, erro: c.erro, tentativasRestantes: c.tentativasRestantes }, 400);
+      if (!c.ok) return codigoRecusado(c, corsHeaders, 400);
       const d = c.desafio;
       // O código tem de ser deste CPF, deste canal e deste destino — nada de trocar
       // o número depois de conferir.
@@ -356,15 +369,15 @@ serve(async (req) => {
     }
 
     if (acao === 'confirmar_login') {
+      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''), ip);
+      if (!c.ok) return codigoRecusado(c, corsHeaders, 400);
+
       const achado = await contaDoLogin(admin, body);
       if ('erro' in achado) return achado.erro;
       const { conta } = achado;
-
-      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''));
-      if (!c.ok) return json({ ok: false, erro: c.erro, tentativasRestantes: c.tentativasRestantes }, 400);
       if (c.desafio.proposito !== 'login' || c.desafio.user_id !== conta.user_id) return json({ ok: false, erro: 'desafio_nao_confere' }, 400);
 
-      const bloqueio = await limiteDeSenha(admin, conta.user_id, ip);
+      const bloqueio = await limiteDeSenha(admin, conta.user_id, null);
       if (bloqueio) return bloqueio;
       const emailAuth = await emailDeAuth(admin, conta.user_id);
       if (!emailAuth) return json({ ok: false, erro: 'conta_nao_encontrada' }, 404);
@@ -429,14 +442,15 @@ serve(async (req) => {
     }
 
     if (acao === 'confirmar_reset') {
-      const achado = await contaDoLogin(admin, body);
-      if ('erro' in achado) return achado.erro;
-      const { conta } = achado;
       const novaSenha = String(body?.novaSenha ?? '');
       if (novaSenha.length < SENHA_MIN || novaSenha.length > SENHA_MAX) return json({ ok: false, erro: 'senha_invalida' }, 400);
 
-      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''));
-      if (!c.ok) return json({ ok: false, erro: c.erro, tentativasRestantes: c.tentativasRestantes }, 400);
+      const c = await conferirCodigo(admin, String(body?.desafioId ?? ''), String(body?.codigo ?? ''), ip);
+      if (!c.ok) return codigoRecusado(c, corsHeaders, 400);
+
+      const achado = await contaDoLogin(admin, body);
+      if ('erro' in achado) return achado.erro;
+      const { conta } = achado;
       if (c.desafio.proposito !== 'reset' || c.desafio.user_id !== conta.user_id) return json({ ok: false, erro: 'desafio_nao_confere' }, 400);
 
       const { error: e } = await admin.auth.admin.updateUserById(conta.user_id, { password: novaSenha });

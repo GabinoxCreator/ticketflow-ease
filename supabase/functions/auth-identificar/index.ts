@@ -13,7 +13,7 @@
  * é resposta de função pública, em hipótese nenhuma.
  *
  * Pública (verify_jwt=false): quem chama ainda não tem sessão. As travas:
- *   · rate limit por IP, fail-closed (20 em 10 min — um login honesto usa 1 ou 2);
+ *   · rate limit por IP, fail-closed (40 em 10 min — um login honesto usa 1 ou 2, e a fila do evento divide o mesmo IP);
  *   · dígito verificador do CPF conferido antes de qualquer busca;
  *   · documento no BODY, nunca em query string; log só com os 3 últimos dígitos;
  *   · nunca devolve número, e-mail, nome de terceiro ou id de usuário inteiros.
@@ -22,6 +22,7 @@ import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.2';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '../_shared/rateLimit.ts';
 import { classificarIdentificador, resolverContas, resumoDaConta } from '../_shared/contasV2.ts';
+import { REDE } from '../_shared/codigoAcesso.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -46,7 +47,7 @@ serve(async (req) => {
     });
 
     const ip = getClientIp(req);
-    const rl = await checkRateLimit(admin, `identificar:ip:${ip}`, 20, 600, 900);
+    const rl = await checkRateLimit(admin, `identificar:ip:${ip}`, REDE.sensivel, REDE.janelaS, REDE.bloqueioS);
     if (!rl.allowed) return rateLimitResponse(rl, corsHeaders);
 
     const achado = await resolverContas(admin, candidatos);

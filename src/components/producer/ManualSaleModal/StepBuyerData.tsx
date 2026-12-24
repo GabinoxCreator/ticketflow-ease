@@ -34,8 +34,9 @@ export function StepBuyerData({ eventId, value, onChange, onCancel, onContinue }
   const { result: lookup, isLoading: lookingUp } = useCustomerLookupByCPF(eventId, value.cpf);
 
   // Auto-prefill once when a lookup match arrives and the user hasn't typed those fields yet
+  // (só quem já comprou deste produtor; de quem nunca comprou só vem a máscara, OS-554)
   useEffect(() => {
-    if (!lookup) return;
+    if (!lookup || lookup.source === 'mascarado') return;
     onChange({
       name: value.name.trim() ? value.name : lookup.name ?? value.name,
       cpf: value.cpf,
@@ -82,7 +83,14 @@ export function StepBuyerData({ eventId, value, onChange, onCancel, onContinue }
         {cpfDigits.length === 11 && !cpfOk && (
           <p className="text-xs text-destructive">CPF inválido.</p>
         )}
-        {lookup && (
+        {lookup?.source === 'mascarado' && (
+          <p className="text-xs text-muted-foreground">
+            Este CPF já tem cadastro na FestPag
+            {[lookup.nome_mascarado, lookup.email_mascarado].filter(Boolean).map((m) => ` · ${m}`).join('')}.
+            Como ainda não comprou de você, preencha os dados.
+          </p>
+        )}
+        {lookup && lookup.source !== 'mascarado' && (
           <Badge className="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 mt-1">
             Cliente recorrente
           </Badge>
