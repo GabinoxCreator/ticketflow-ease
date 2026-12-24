@@ -5314,6 +5314,15 @@ export type Database = {
         Args: { _event_id: string; _hold_token: string; _seat_ids: string[] }
         Returns: Json
       }
+      confirmar_porta_atrasado: {
+        Args: {
+          _collaborator_id: string
+          _order_id: string
+          _payment_method: string
+          _pos: Json
+        }
+        Returns: Json
+      }
       conflitos_cpf_por_dia: {
         Args: { _cpf: string; _event_id: string; _itens: Json }
         Returns: {
@@ -5778,6 +5787,7 @@ export type Database = {
         Args: { _producer_profile_id: string; _user_id: string }
         Returns: string[]
       }
+      pix_falhas_seguidas: { Args: Record<PropertyKey, never>; Returns: Json }
       prepare_event_seats: { Args: { _event_id: string }; Returns: Json }
       producer_order_fee_split: {
         Args: { p_order_ids: string[] }
