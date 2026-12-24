@@ -14,12 +14,17 @@
 //
 // Só `status === "3"` libera venda. `aprovado:true` sozinho não basta: a doc é
 // explícita que a decisão é pelo status, e 5/6/7 são cancelado/estornado/erro.
+//
+// CARTÃO TAMBÉM PASSA POR AQUI (OS-551): a página do pedido chama esta função
+// enquanto o pedido está pendente, e um cartão fica pendente quando a emissão falhou
+// ou a cobrança não respondeu. Aprovado pelo nosso registro, emite na hora, sem
+// perguntar a ninguém; em dúvida, pergunta pelo `/reconcile` (ver `dinheiroAprovado.ts`).
 
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
-import { applyOrderApproved } from "../_shared/applyOrderApproved.ts";
 import { consultarPix, reconciliar, PAGO, MarcelIndisponivel } from "../_shared/marcel.ts";
 import { conferirIdSoDestePedido, recusarPromocao } from "../_shared/conferePagamento.ts";
+import { bancoJaAprovou, emitirAprovado, lerConsultaDoCartao, registrarAprovacao, sinalizarPagoSemEntrega } from "../_shared/dinheiroAprovado.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -48,7 +53,7 @@ serve(async (req) => {
 
     const { data: order } = await admin
       .from('orders')
-      .select('id, status, provider_transaction_id, payment_method, total_amount')
+      .select('id, status, provider_transaction_id, payment_method, total_amount, provider_authorization_code, mp_status_detail, review_status')
       .eq('id', orderId)
       .maybeSingle();
 
@@ -64,26 +69,41 @@ serve(async (req) => {
       return json({ paid: false, pago: false, status: null, encerrado: true, situacao: order.status });
     }
 
-    let resp;
-    if (order.provider_transaction_id) {
-      resp = await consultarPix(order.provider_transaction_id);
-    } else {
-      // Sem o id da transação (queda no meio da criação), ainda dá para achar a
-      // venda pelo purchaseId — que é justamente o id do pedido. É para isso que
-      // ele vai em toda cobrança.
-      log('Sem transaction_id, reconciliando pelo pedido', { orderId });
-      resp = await reconciliar(order.id);
+    const ehCartao = order.payment_method === 'card';
+    const jaAprovado = bancoJaAprovou(order);
+    // Cartão aprovado que não tem como emitir já está na mesa da casa: a tela pergunta a cada
+    // 5 s e gravaria a mesma recusa na auditoria a cada vez.
+    if (jaAprovado && order.review_status) {
+      return json({ paid: true, pago: true, status: PAGO, promovido: false, erro: 'pedido_inconsistente' }, 409);
     }
+    let status: string = PAGO;
+    if (!jaAprovado) {
+      let resp;
+      // `/checkpix` é a consulta do PIX: cartão, nunca por ela.
+      if (order.provider_transaction_id && !ehCartao) {
+        resp = await consultarPix(order.provider_transaction_id);
+      } else {
+        // Sem o id da transação (queda no meio da criação), ainda dá para achar a
+        // venda pelo purchaseId — que é justamente o id do pedido. É para isso que
+        // ele vai em toda cobrança.
+        log('Sem transaction_id, reconciliando pelo pedido', { orderId });
+        resp = await reconciliar(order.id);
+      }
 
-    const status = String(resp?.status ?? '');
-    log('Resposta da API', { orderId, status, aprovado: resp?.aprovado });
+      status = String(resp?.status ?? '');
+      log('Resposta da API', { orderId, status, aprovado: resp?.aprovado });
+      if (ehCartao && lerConsultaDoCartao(resp).veredito === 'pago') {
+        await registrarAprovacao(admin, order.id, resp);
+        status = PAGO;
+      }
 
-    if (status !== PAGO) {
-      // 1 = pendente (siga consultando). 5/6/7 = cancelado/estornado/erro.
-      // NÃO marco o pedido como falho aqui: a expiração tem rotina própria, e
-      // um erro momentâneo da API não pode matar uma venda que talvez seja paga
-      // um minuto depois.
-      return json({ paid: false, pago: false, status: status || null });
+      if (status !== PAGO) {
+        // 1 = pendente (siga consultando). 5/6/7 = cancelado/estornado/erro.
+        // NÃO marco o pedido como falho aqui: a expiração tem rotina própria, e
+        // um erro momentâneo da API não pode matar uma venda que talvez seja paga
+        // um minuto depois.
+        return json({ paid: false, pago: false, status: status || null });
+      }
     }
 
     // OS-265: pago pelo id gravado no pedido? Esse id não pode estar em OUTRO
@@ -114,46 +134,36 @@ serve(async (req) => {
     // UPDATE status='paid' na mão, que promoveria pedido sem ticket.
     // O wrapper é o certo aqui (e não a RPC crua) porque a confirmação por
     // e-mail DEVE sair nesta venda; ele já é fail-soft quanto ao envio.
-    let resultado;
-    try {
-      resultado = await applyOrderApproved(admin, {
-        orderId: order.id,
-        // O campo é do tempo do Mercado Pago, mas guarda o id da transação do
-        // provedor — aqui, o do Marcel.
-        mpPaymentId: String(order.provider_transaction_id ?? order.id),
-        source: 'marcel-check-pix',
-      });
-    } catch (err) {
+    // O campo é do tempo do Mercado Pago, mas guarda o id da transação do
+    // provedor — aqui, o do Marcel.
+    const paymentId = String(order.provider_transaction_id ?? order.id);
+    const emissao = await emitirAprovado(admin, { orderId: order.id, paymentId, source: 'marcel-check-pix' });
+
+    if (emissao.situacao === 'falhou') {
       // Dinheiro entrou e a promoção falhou: é o caso que NUNCA pode passar em
       // silêncio. O wrapper já auditou; devolvo erro para o front insistir.
-      log('apply_order_approved falhou', { orderId, msg: err instanceof Error ? err.message : String(err) });
       return json({ paid: true, pago: true, status, promovido: false, erro: 'falha_ao_promover' }, 500);
     }
 
-    // `mismatch` = a RPC recusou promover (pedido sem tickets, ou já terminal).
+    // A RPC recusou promover (pedido sem tickets, ou já terminal).
     // Ela audita sozinha; aqui a resposta precisa ser honesta com o front.
-    if (resultado.mismatch) {
+    if (emissao.situacao === 'recusada') {
       // Mesmo caso do reconciliador: o cliente PAGOU e o pedido não pode ser
       // promovido. Levanta a bandeira que o painel do produtor mostra em
-      // vermelho, senão o caso morre na auditoria que ninguém lê.
-      await admin.rpc('flag_order_paid_no_delivery', {
-        _order_id: order.id,
-        _mp_payment_id: String(order.provider_transaction_id ?? order.id),
-        _transaction_amount: order.total_amount,
-        _order_status: order.status,
-      }).then(
-        () => log('Sinalizado pago-sem-entrega no painel', { orderId }),
-        (e: unknown) => log('Falha ao sinalizar (não fatal)', { orderId, msg: String(e) }),
-      );
-      log('Promoção recusada pela RPC', { orderId, resultado });
+      // vermelho e avisa a casa, senão o caso morre na auditoria que ninguém lê.
+      await sinalizarPagoSemEntrega(admin, {
+        orderId: order.id, paymentId, valor: order.total_amount,
+        situacao: emissao.estava ?? order.status, source: 'marcel-check-pix',
+      });
+      log('Promoção recusada pela RPC', { orderId, emissao });
       return json({ paid: true, pago: true, status, promovido: false, erro: 'pedido_inconsistente' }, 409);
     }
 
-    log('Pedido aprovado', { orderId, primeira: resultado.first_transition });
+    log('Pedido aprovado', { orderId, primeira: emissao.primeira });
     return json({
       paid: true, pago: true, status, promovido: true,
       // Chamar de novo devolve first_transition=false: é a idempotência à mostra.
-      primeiraVez: resultado.first_transition,
+      primeiraVez: emissao.primeira,
     });
 
   } catch (e) {

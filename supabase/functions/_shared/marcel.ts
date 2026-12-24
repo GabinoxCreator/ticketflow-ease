@@ -27,6 +27,8 @@ export interface RespostaPix {
   pixCode?: string;
   error?: string;
   message?: string;
+  /** Código HTTP da resposta: entra no motivo quando o Pix não nasce (OS-551). */
+  http?: number;
 }
 
 export interface RespostaCredito {
@@ -39,6 +41,8 @@ export interface RespostaCredito {
   error?: string;
   maxParcelas?: number;
   opcoes?: unknown;
+  /** Código HTTP da resposta: entra no motivo da recusa que vier com erro 5xx (OS-551). */
+  http?: number;
 }
 
 export interface RespostaConsulta {
@@ -49,7 +53,14 @@ export interface RespostaConsulta {
 }
 
 export class MarcelIndisponivel extends Error {
-  constructor(msg: string) { super(msg); this.name = 'MarcelIndisponivel'; }
+  /** Número da transação, quando a cobrança ficou em dúvida e a resposta trouxe um: é por ele
+   *  que a casa acha a compra na Safe2Pay. */
+  transactionId?: string;
+  constructor(msg: string, transactionId?: number | string) {
+    super(msg);
+    this.name = 'MarcelIndisponivel';
+    if (transactionId) this.transactionId = String(transactionId);
+  }
 }
 
 function config() {
@@ -62,10 +73,14 @@ function config() {
   return { base: base.replace(/\/+$/, ''), apiKey };
 }
 
-async function chamar<T>(
-  caminho: string,
-  init: { method: 'GET' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number },
-): Promise<T> {
+interface Chamada { method: 'GET' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number }
+
+async function chamar<T>(caminho: string, init: Chamada): Promise<T> {
+  return (await chamarComHttp<T>(caminho, init)).corpo;
+}
+
+/** O mesmo que `chamar`, com o código HTTP ao lado: só a cobrança precisa dele. */
+async function chamarComHttp<T>(caminho: string, init: Chamada): Promise<{ http: number; corpo: T }> {
   const { base, apiKey } = config();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), init.timeoutMs ?? 20_000);
@@ -83,7 +98,7 @@ async function chamar<T>(
     // regra de negócio (parcelas acima do máximo), e os dois trazem dado útil.
     const texto = await resp.text();
     try {
-      return JSON.parse(texto) as T;
+      return { http: resp.status, corpo: JSON.parse(texto) as T };
     } catch {
       throw new MarcelIndisponivel(`resposta ilegível (HTTP ${resp.status})`);
     }
@@ -102,13 +117,13 @@ export function parcelasAceitas(amount: number) {
 }
 
 /** Cria a cobrança PIX. ⚠️ `aprovado:true` aqui é só "cobrança criada". */
-export function criarPix(input: {
+export async function criarPix(input: {
   amount: number;
   description?: string;
   purchaseId: string;
   customer: { name?: string; cpf: string; email?: string; phone?: string };
-}) {
-  return chamar<RespostaPix>('/pix', {
+}): Promise<RespostaPix> {
+  const { http, corpo } = await chamarComHttp<RespostaPix>('/pix', {
     method: 'POST',
     body: {
       // Reais com centavos decimais (52.50), NUNCA em centavos.
@@ -119,6 +134,7 @@ export function criarPix(input: {
       customer: input.customer,
     },
   });
+  return { ...corpo, http };
 }
 
 /** Consulta se o PIX foi pago. É a ÚNICA coisa que autoriza liberar a venda. */
@@ -129,8 +145,59 @@ export function consultarPix(transactionId: string | number) {
   });
 }
 
-/** Cobra no crédito. `aprovado:false` com HTTP 200 é recusa do banco. */
-export function cobrarCredito(input: {
+/** Para comparar frases do provedor: sem acento, caixa, espaço dobrado nem ponto final. */
+function semEnfeite(v: unknown): string {
+  return String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+}
+
+// As recusas de cartão que valem mesmo se chegarem com erro 5xx, FRASE INTEIRA: 181 das 187
+// gravadas em `orders.mp_status_detail` até 23/12/2026. O código HTTP delas nunca foi guardado,
+// então não dá para afirmar que recusa de verdade não chega com 5xx. Por isso a lista: 85 das
+// 181 vieram sem número de transação, e tratá-las como dúvida prenderia a vaga e mandaria "não
+// tente de novo" a quem só precisa trocar de cartão. ⚠️ Fica o risco que já existia: se uma
+// delas vier com 5xx de uma cobrança que passou, o cliente paga duas vezes. Só o Marcel sabe.
+//
+// FORA, de propósito: "Transação cancelada" (as outras 6). Veio com número de transação todas as
+// vezes, então com 5xx fica em dúvida e a casa confere por ele. Com HTTP 200 e `aprovado: false`
+// segue sendo recusa, como qualquer frase.
+const FRASES_DE_RECUSA = new Set([
+  'Pagamento recusado',
+  'O número do cartão informado é inválido. Verifique o número digitado e tente novamente.',
+  'O nome do titular do cartão pode possuir no máximo 25 caracteres.',
+  'O cartão informado ja está vencido.',
+  'A data de validade do cartão deve possuir exatamente 7 digitos e obedecer o formado MM/yyyy.',
+].map(semEnfeite));
+
+/**
+ * A resposta da cobrança deixa dúvida se cobrou? (OS-551)
+ *
+ * A tabela de erros da API diz que 500 é "falha de comunicação, NÃO repita às cegas": a
+ * cobrança pode ter passado. Antes, esse 500 virava "Pagamento recusado. Tente outro cartão":
+ * o pedido morria, o ingresso voltava para a venda e o cliente pagava de novo.
+ *
+ * Com erro 5xx nada na resposta prova a recusa sozinho: nem `aprovado: false` (vem junto com
+ * "timeout"), nem número de transação, nem uma palavra solta ("invalid json", "Resposta
+ * inválida da Safe2Pay", "erro ao gravar parcelas"). Só é recusa a frase inteira conhecida, em
+ * tudo o que veio escrito, ou a chave que não pôde ser conferida ("nada foi cobrado").
+ */
+function cobrancaEmDuvida(http: number, c: RespostaCredito | null): boolean {
+  if (c?.aprovado === true) return false;
+  // 4xx: a API barrou antes do banco (dado do cartão, parcela, chave). 408 é prazo esgotado.
+  if (http >= 400 && http < 500 && http !== 408) return false;
+  // A recusa normal: HTTP 200 com `aprovado: false`.
+  if (http < 400 && c?.aprovado === false) return false;
+  if (c?.error === 'auth_indisponivel') return false;
+  const escrito = [c?.error, c?.message].filter(Boolean);
+  return escrito.length === 0 || !escrito.every((t) => FRASES_DE_RECUSA.has(semEnfeite(t)));
+}
+
+/**
+ * Cobra no crédito. `aprovado:false` com HTTP 200 é recusa do banco. Lança
+ * `MarcelIndisponivel` quando não dá para saber se cobrou: quem chama deixa o pedido
+ * PENDENTE e não solta nada.
+ */
+export async function cobrarCredito(input: {
   amount: number;
   parcelas: number;
   description?: string;
@@ -138,8 +205,8 @@ export function cobrarCredito(input: {
   card?: { holder: string; number: string; expiration: string; cvv: string };
   cartaoId?: string;
   customer: { name?: string; cpf: string; email?: string };
-}) {
-  return chamar<RespostaCredito>('/credit', {
+}): Promise<RespostaCredito> {
+  const { http, corpo } = await chamarComHttp<RespostaCredito>('/credit', {
     method: 'POST',
     body: {
       amount: Number(input.amount.toFixed(2)),
@@ -152,14 +219,24 @@ export function cobrarCredito(input: {
     // Cartão demora mais que PIX: o banco entra no caminho.
     timeoutMs: 40_000,
   });
+  if (cobrancaEmDuvida(http, corpo)) {
+    const texto = [corpo?.error, corpo?.message].filter(Boolean)
+      .map((t) => (typeof t === 'string' ? t : JSON.stringify(t))).join(' · ');
+    throw new MarcelIndisponivel(`HTTP ${http}${texto ? ` · ${texto}` : ''}`, corpo?.transactionId);
+  }
+  return { ...corpo, http };
 }
 
 /** Reconfere uma venda que ficou em dúvida (queda de rede no meio da compra).
- *  Exige que o purchaseId tenha ido na cobrança original. */
-export function reconciliar(purchaseId: string) {
+ *  Exige que o purchaseId tenha ido na cobrança original.
+ *  ⚠️ No mundo real ela NÃO devolve o `status` da doc para compra no cartão (423 pedidos
+ *  perguntados até 23/12/2026, nenhum com `status`): quem pergunta de cartão lê a resposta
+ *  por `lerConsultaDoCartao` (`dinheiroAprovado.ts`). */
+export function reconciliar(purchaseId: string, timeoutMs?: number) {
   return chamar<RespostaConsulta>('/reconcile', {
     method: 'POST',
     body: { purchaseId },
+    timeoutMs,
   });
 }
 

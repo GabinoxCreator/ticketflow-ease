@@ -23,19 +23,29 @@
 //   passa pelo Marcel. E quem cabe no lote sai de `fila.ts`: pendente primeiro,
 //   o resto em rodízio, para nenhum pedido ficar de fora se a fila crescer.
 //
+// CARTÃO APROVADO QUE NÃO VIROU INGRESSO (OS-551, 23/12/2026)
+//   A cobrança passou e a emissão deu erro: o pedido fica pendente, com a prova da
+//   aprovação gravada nele. Esta rotina emite na rodada seguinte SEM perguntar ao
+//   Marcel, porque a consulta dele não confirma cartão (0 de 423 respostas com
+//   `status` até 23/12). Emissão que segue falhando por 10 minutos avisa a casa.
+//   Também é daqui que sai de novo o aviso à casa que se perdeu porque a gestão estava
+//   fora (`reenviarAvisos`: só as marcas de ingresso que não saiu).
+//
 // Chamada por cron. verify_jwt=false + segredo próprio no header, como o
 // facial-resync: é rotina de servidor, não rota de usuário.
 //
 // ⚠️ O vigia do relógio (`relogio_do_pix_saude`, no banco) lê `ok`,
 // `verificados` e `indefinidos` desta resposta para saber se a rotina e o
-// Marcel estão vivos. Não mudar o sentido desses três campos.
+// Marcel estão vivos. Não mudar o sentido desses três campos: eles contam só
+// quem foi PERGUNTADO ao Marcel.
 
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
-import { applyOrderApproved } from "../_shared/applyOrderApproved.ts";
 import { consultarPix, reconciliar, PAGO, MarcelIndisponivel } from "../_shared/marcel.ts";
 import { montarLote, rodadaDoMinuto } from "./fila.ts";
 import { conferirIdSoDestePedido, recusarPromocao } from "../_shared/conferePagamento.ts";
+import { avisarEmissaoFalhando, bancoJaAprovou, emitirAprovado, lerConsultaDoCartao, registrarAprovacao, sinalizarPagoSemEntrega } from "../_shared/dinheiroAprovado.ts";
+import { reenviarAvisos } from "../_shared/avisarCasa.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -107,7 +117,7 @@ serve(async (req) => {
     // por ele, e perguntar por elas só ocupava lugar no lote.
     const { data: pedidos, error } = await admin
       .from('orders')
-      .select('id, status, provider_transaction_id, payment_method, total_amount, created_at')
+      .select('id, status, provider_transaction_id, payment_method, total_amount, created_at, provider_authorization_code, mp_status_detail, review_status')
       .eq('sale_origin', 'online')
       .in('status', ['pending', 'expired', 'failed'])
       .in('event_id', idsMarcel)
@@ -123,13 +133,96 @@ serve(async (req) => {
       log('Fila no teto de leitura: os pedidos em dúvida mais antigos ficaram fora desta rodada', { teto: FILA_MAX });
     }
 
-    const fila = montarLote(pedidos ?? [], LOTE_MAX, rodadaDoMinuto());
+    // Em paralelo com a varredura: a gestão fora não atrasa quem espera ingresso, e o Marcel
+    // fora não segura o aviso.
+    const avisos = reenviarAvisos(admin);
+
+    // Encerrado e já com a bandeira: está na mesa da casa, quem decide é gente. Sem isto ele
+    // ficaria 48 h na roda, gravando a mesma recusa na auditoria a cada passagem. Cartão
+    // aprovado sai da roda mesmo pendente (é o pedido sem ingresso, que não há como emitir);
+    // a casa consertou e tirou a bandeira, ele volta e emite.
+    const abertos = (pedidos ?? []).filter((p: any) => p.status === 'pending' || !p.review_status);
+    const rodada = rodadaDoMinuto();
+    const aprovados = montarLote(abertos.filter((p: any) => bancoJaAprovou(p) && !p.review_status), LOTE_MAX, rodada).lote;
+    const fila = montarLote(abertos.filter((p: any) => !bancoJaAprovou(p)), LOTE_MAX, rodada);
 
     const resumo = {
       verificados: 0, pagos: 0, promovidos: 0, indefinidos: 0, falhas: 0,
       na_fila: fila.naFila, pendentes: fila.pendentes, fora_desta_rodada: fila.foraDestaRodada,
+      // Cartões que o nosso registro diz aprovados, quantos deles seguem sem emitir, cartões
+      // em dúvida que o Marcel não soube dizer, e avisos à casa que só saíram agora.
+      ja_aprovados: aprovados.length, emissao_falhou: 0, cartao_sem_veredito: 0, avisos_reenviados: 0,
     };
     const confirmados: string[] = [];
+
+    /** Está pago: confere o id, emite e, se o pedido não puder virar pago, leva para a casa. */
+    const promover = async (p: any, contarFalha: () => void) => {
+      const paymentId = String(p.provider_transaction_id ?? p.id);
+      log('Pago e não confirmado', { orderId: p.id, situacao: p.status, valor: p.total_amount });
+
+      // OS-265: o id gravado no pedido não pode estar em OUTRO pedido: um pagamento
+      // libera um pedido só. O Marcel não devolve de quem é o pagamento nem o valor. Sem
+      // id, a consulta foi por purchaseId (o id do pedido): o Marcel já amarrou o pedido.
+      if (p.provider_transaction_id) {
+        const conferencia = await conferirIdSoDestePedido(admin, p.id, paymentId);
+        if (!conferencia.ok) {
+          if (conferencia.motivo === 'conferencia_indisponivel') {
+            // Não deu para conferir: tenta na próxima rodada.
+            contarFalha();
+          } else {
+            // Análise humana (bandeira + aviso), uma vez só por pedido.
+            await recusarPromocao(admin, {
+              orderId: p.id, situacao: p.status, valor: p.total_amount,
+              source: 'marcel-reconcile', paymentId, recusa: conferencia, bandeira: true,
+            });
+            resumo.falhas++;
+            log('Promoção recusada: id de pagamento também está em outro pedido', { orderId: p.id, ...conferencia.detalhe });
+          }
+          return;
+        }
+      }
+
+      const emissao = await emitirAprovado(admin, { orderId: p.id, paymentId, source: 'marcel-reconcile' });
+
+      if (emissao.situacao === 'falhou') {
+        contarFalha();
+        if (p.status === 'pending') {
+          await avisarEmissaoFalhando(admin, { orderId: p.id, valor: p.total_amount, erro: emissao.erro });
+        }
+        return;
+      }
+
+      if (emissao.situacao === 'recusada') {
+        // O CLIENTE PAGOU E O PEDIDO ESTÁ ENCERRADO. A RPC se recusa a promover
+        // pedido terminal (é a regra certa: ressuscitar venda encerrada seria
+        // pior), então ela só audita — e auditoria ninguém lê.
+        //
+        // Levanto a MESMA bandeira que o webhook do Mercado Pago levanta e aviso a
+        // casa: o caso aparece em vermelho no painel do produtor, com o valor,
+        // para alguém devolver o dinheiro ou entregar o ingresso. Sem isto o
+        // caso morre no log e o cliente descobre na porta do evento.
+        await sinalizarPagoSemEntrega(admin, {
+          orderId: p.id, paymentId, valor: p.total_amount,
+          situacao: emissao.estava ?? p.status, source: 'marcel-reconcile',
+        });
+        resumo.falhas++;
+        log('Promoção recusada — precisa de olho humano', { orderId: p.id, situacao: p.status });
+        return;
+      }
+
+      resumo.promovidos++;
+      confirmados.push(p.id);
+    };
+
+    // O nosso registro já diz que o banco aprovou: emite, sem perguntar.
+    for (const p of aprovados) {
+      try {
+        await promover(p, () => { resumo.emissao_falhou++; });
+      } catch (e) {
+        resumo.emissao_falhou++;
+        log('Falha ao emitir cartão aprovado', { orderId: p.id, msg: e instanceof Error ? e.message : String(e) });
+      }
+    }
 
     for (const p of fila.lote) {
       resumo.verificados++;
@@ -144,66 +237,21 @@ serve(async (req) => {
           ? await consultarPix(p.provider_transaction_id)
           : await reconciliar(p.id);
 
-        if (String(resp?.status ?? '') !== PAGO) continue;
-
-        resumo.pagos++;
-        log('Pago e não confirmado', { orderId: p.id, situacao: p.status, valor: p.total_amount });
-
-        // OS-265: quando a pergunta foi pelo id gravado no pedido (PIX), esse id
-        // não pode estar em OUTRO pedido: um pagamento libera um pedido só. O
-        // Marcel não devolve de quem é o pagamento nem o valor. Pela consulta por
-        // purchaseId (o id do pedido) o próprio Marcel já amarrou o pedido.
-        if (ehPix && p.provider_transaction_id) {
-          const conferencia = await conferirIdSoDestePedido(admin, p.id, String(p.provider_transaction_id));
-          if (!conferencia.ok) {
-            if (conferencia.motivo === 'conferencia_indisponivel') {
-              // Não deu para conferir: tenta na próxima rodada.
-              resumo.indefinidos++;
-            } else {
-              // Análise humana (bandeira + aviso), uma vez só por pedido.
-              await recusarPromocao(admin, {
-                orderId: p.id, situacao: p.status, valor: p.total_amount,
-                source: 'marcel-reconcile', paymentId: String(p.provider_transaction_id),
-                recusa: conferencia, bandeira: true,
-              });
-              resumo.falhas++;
-              log('Promoção recusada: id de pagamento também está em outro pedido', { orderId: p.id, ...conferencia.detalhe });
-            }
-            continue;
+        let pago = String(resp?.status ?? '') === PAGO;
+        if (p.payment_method === 'card' && p.status === 'pending') {
+          // Cartão em dúvida: a consulta dele nem sempre traz `status`.
+          const consulta = lerConsultaDoCartao(resp);
+          pago = consulta.veredito === 'pago';
+          if (pago) await registrarAprovacao(admin, p.id, resp);
+          if (consulta.veredito === 'sem_veredito') {
+            resumo.cartao_sem_veredito++;
+            log('Cartão em dúvida, sem veredito do Marcel', { orderId: p.id, resposta: consulta.detalhe });
           }
         }
+        if (!pago) continue;
 
-        const r = await applyOrderApproved(admin, {
-          orderId: p.id,
-          mpPaymentId: String(p.provider_transaction_id ?? p.id),
-          source: 'marcel-reconcile',
-        });
-
-        if (r.mismatch) {
-          // O CLIENTE PAGOU E O PEDIDO ESTÁ ENCERRADO. A RPC se recusa a promover
-          // pedido terminal (é a regra certa: ressuscitar venda encerrada seria
-          // pior), então ela só audita — e auditoria ninguém lê.
-          //
-          // Levanto a MESMA bandeira que o webhook do Mercado Pago levanta: com
-          // ela o caso aparece em vermelho no painel do produtor, com o valor,
-          // para alguém devolver o dinheiro ou entregar o ingresso. Sem isto o
-          // caso morre no log e o cliente descobre na porta do evento.
-          await admin.rpc('flag_order_paid_no_delivery', {
-            _order_id: p.id,
-            _mp_payment_id: String(p.provider_transaction_id ?? p.id),
-            _transaction_amount: p.total_amount,
-            _order_status: p.status,
-          }).then(
-            () => log('Sinalizado pago-sem-entrega no painel', { orderId: p.id }),
-            (e: unknown) => log('Falha ao sinalizar (não fatal)', { orderId: p.id, msg: String(e) }),
-          );
-          resumo.falhas++;
-          log('Promoção recusada — precisa de olho humano', { orderId: p.id, situacao: p.status });
-          continue;
-        }
-
-        resumo.promovidos++;
-        confirmados.push(p.id);
+        resumo.pagos++;
+        await promover(p, () => { resumo.indefinidos++; });
       } catch (e) {
         // Uma falha não pode interromper a varredura: o próximo pedido pode ser
         // exatamente o que está esperando confirmação.
@@ -212,6 +260,7 @@ serve(async (req) => {
       }
     }
 
+    resumo.avisos_reenviados = await avisos;
     log('Varredura concluída', resumo);
     return json({ ok: true, ...resumo, confirmados });
 

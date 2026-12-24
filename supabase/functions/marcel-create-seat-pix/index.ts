@@ -14,7 +14,9 @@
 // aberta quem pergunta é ela; quem fecha tudo é pego pela varredura de minuto.
 
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
-import { criarPix, telefoneParaMarcel, MarcelIndisponivel } from "../_shared/marcel.ts";
+import { criarPix, telefoneParaMarcel, MarcelIndisponivel, type RespostaPix } from "../_shared/marcel.ts";
+import { motivoDaFalha, motivoSemResposta } from "../_shared/motivoDaFalha.ts";
+import { avisarPixFalhando, motivoSemCobranca } from "../_shared/pixQueNaoNasce.ts";
 import { validarNomePessoa, normalizarNomePessoa } from "../_shared/nomePessoa.ts";
 import {
   corsMesa, jsonMesa, adminClient, exigirUsuario, exigirCpfValido, eventoPublicado,
@@ -35,6 +37,12 @@ serve(async (req) => {
 
   const admin = adminClient();
   let orderId: string | null = null;
+  // Preenchido quando a chamada ao provedor não completou (OS-551).
+  let semResposta: string | null = null;
+  // Por que o Pix não nasceu, no pedido. Só enquanto ele está pendente.
+  const guardarMotivo = (id: string, motivo: string) => admin.from('orders')
+    .update({ mp_status_detail: motivo })
+    .eq('id', id).eq('status', 'pending');
 
   try {
     const userId = await exigirUsuario(req);
@@ -70,23 +78,31 @@ serve(async (req) => {
     orderId = pedido.orderId;
     log('Pedido de mesa criado', { orderId, total: pedido.total, mesas: seats.length });
 
-    const prov = await criarPix({
-      amount: pedido.total,
-      description: `${event.title} - Mesa`.slice(0, 120),
-      // purchaseId = id do pedido. É por ele que a varredura acha esta venda se
-      // a rede cair no meio — sem isso, mesa em dúvida fica em dúvida para sempre.
-      purchaseId: pedido.orderId,
-      customer: {
-        name: nomeLimpo, cpf: cleanCPF, email: customerEmail,
-        // Sem o código do país: com 13 dígitos a API RECUSA a cobrança.
-        phone: telefoneParaMarcel(customerPhone),
-      },
-    });
+    let prov: RespostaPix;
+    try {
+      prov = await criarPix({
+        amount: pedido.total,
+        description: `${event.title} - Mesa`.slice(0, 120),
+        // purchaseId = id do pedido. É por ele que a varredura acha esta venda se
+        // a rede cair no meio — sem isso, mesa em dúvida fica em dúvida para sempre.
+        purchaseId: pedido.orderId,
+        customer: {
+          name: nomeLimpo, cpf: cleanCPF, email: customerEmail,
+          // Sem o código do país: com 13 dígitos a API RECUSA a cobrança.
+          phone: telefoneParaMarcel(customerPhone),
+        },
+      });
+    } catch (e) {
+      semResposta = motivoSemResposta(e);
+      throw e;
+    }
 
     if (!prov?.transactionId || !prov?.pixCode) {
       // Veredito explícito: não há cobrança. Pode soltar a mesa.
       log('Marcel não devolveu cobrança', { erro: prov?.error, msg: prov?.message });
+      await guardarMotivo(pedido.orderId, motivoSemCobranca(prov));
       await desfazerPedidoDeMesa(admin, pedido.orderId, 'sem_cobranca');
+      await avisarPixFalhando(admin);
       return jsonMesa({ error: 'payment_failed', message: 'Não foi possível gerar o PIX. Tente novamente.' }, 502);
     }
 
@@ -131,6 +147,14 @@ serve(async (req) => {
         return jsonMesa({ error: 'payment_failed', message: 'Não foi possível processar. Tente novamente.' }, 422);
       }
       return jsonMesa({ error: e.code }, e.status);
+    }
+
+    // O pedido existe e o Pix não nasceu: o motivo fica nele, e a terceira falha seguida
+    // avisa a casa. A mesa continua presa até o pedido vencer (abaixo).
+    if (orderId) {
+      await guardarMotivo(orderId, semResposta
+        ?? motivoDaFalha('erro', { mensagem: e instanceof Error ? e.message : String(e) }));
+      await avisarPixFalhando(admin);
     }
 
     if (e instanceof MarcelIndisponivel) {

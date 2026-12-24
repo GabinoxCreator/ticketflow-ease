@@ -38,7 +38,7 @@
 //   pago por esse id): só registra e avisa.
 
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
-import { avisarGestao } from "./avisarGestao.ts";
+import { avisarCasa } from "./avisarCasa.ts";
 
 const SYSTEM_ACTOR = '95628c4a-8040-44ed-83c5-d6a5b8793926';
 
@@ -191,13 +191,15 @@ export async function recusarPromocao(
       : recusa.outros
         ? `o mesmo id de pagamento (${a.paymentId}) também está gravado no pedido ${String(recusa.detalhe.outro_pedido)}`
         : `esse pagamento (${a.paymentId}) é do pedido ${String(recusa.detalhe.external_reference)}, segundo o próprio Mercado Pago`;
-    await avisarGestao({
-      tipo: 'pagamento',
+    // O outro pedido marcado junto recebe o aviso dele pela segunda chance (`avisarCasa.ts`).
+    await avisarCasa(admin, orderId, {
       titulo: `Pagamento em conferência (${valor}): ingresso não liberado`,
       mensagem: `O provedor confirmou um pagamento, mas ${porque}. O ingresso NÃO foi liberado`
-        + (marcados.length ? ` e ${marcados.length === 1 ? 'o pedido ficou marcado' : `${marcados.length} pedidos ficaram marcados`} para análise.` : '.')
+        + (marcados.length
+          ? ` e ${marcados.length === 1 ? 'o pedido ficou marcado' : `${marcados.length} pedidos ficaram marcados`} para análise.`
+            + ' Conferir no provedor antes de entregar ou devolver.'
+          : '.')
         + ` Pedido ${orderId} (${a.source}).`,
-      referencia: orderId,
     });
     return { registrouAgora: true };
   } catch (_) {

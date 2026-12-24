@@ -19,17 +19,17 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
 import { validateCPF, unformatCPF } from "../_shared/cpf.ts";
 import { getTicketLimitForEvent, countTicketsForCpf } from "../_shared/event-ticket-limits.ts";
 import { captureSaleTerms } from "../_shared/captureSaleTerms.ts";
-import { applyOrderApproved } from "../_shared/applyOrderApproved.ts";
-import { resolverPreco, carrinhoAbsorve, reservarEstoque, devolverEstoque, CarrinhoInvalido, temPassePermanente, tetoDeParcelas, parcelasSemJurosDoPedido, cartaoAbsorvidoAte, reservarProdutos, devolverProdutos, gravarItensDeProduto, linhasDeFace, eventoAVendaNoMarcel } from "../_shared/carrinhoMarcel.ts";
+import { resolverPreco, carrinhoAbsorve, reservarEstoque, devolverEstoque, desfazerPedidoDeLote, CarrinhoInvalido, temPassePermanente, tetoDeParcelas, parcelasSemJurosDoPedido, cartaoAbsorvidoAte, reservarProdutos, devolverProdutos, gravarItensDeProduto, linhasDeFace, eventoAVendaNoMarcel } from "../_shared/carrinhoMarcel.ts";
 import { exigirUsuario, MesaInvalida } from "../_shared/mesaMarcel.ts";
 import { limiteDeCobranca } from "../_shared/limiteDeCobranca.ts";
 import { rateLimitResponse } from "../_shared/rateLimit.ts";
 import { conflitosDeCpfPorDia, mensagemDoConflito } from "../_shared/umCpfPorDia.ts";
-import { cobrarCredito, MarcelIndisponivel } from "../_shared/marcel.ts";
+import { cobrarCredito } from "../_shared/marcel.ts";
 import { validarNomePessoa, normalizarNomePessoa } from '../_shared/nomePessoa.ts';
 import { bandeiraDoCartao } from '../_shared/bandeiraCartao.ts';
 import { semEmailInterno } from '../_shared/emailInterno.ts';
 import { motivoDaFalha } from '../_shared/motivoDaFalha.ts';
+import { camposDaDuvida, registrarAprovacao, naoPerderAprovacao, emitirAprovado, sinalizarPagoSemEntrega } from '../_shared/dinheiroAprovado.ts';
 import { tokenDoLink, lerLinkParaCompra, ehLinkJaEmUso, MSG_LINK_EM_PAGAMENTO, semEstoqueDoLink } from '../_shared/linkDeVenda.ts';
 
 const corsHeaders = {
@@ -70,6 +70,18 @@ serve(async (req) => {
   let reservado: { lotId: string; quantity: number }[] = [];
   // Reserva de produto que ainda não virou linha de pedido (loja do produtor).
   let reservadoProd: { stockId: string; quantity: number }[] = [];
+  // A cobrança saiu daqui: deste ponto em diante só a resposta de RECUSA encerra o pedido
+  // e devolve a vaga. Erro nosso, demora ou aprovação, nunca (OS-551).
+  let cobrancaNoAr = false;
+
+  // A resposta de sempre para "não sabemos dizer agora": a tela leva o comprador para a
+  // página do pedido, que confere sozinha, em vez de deixar ele tentar de novo.
+  const naoConfirmado = () => json({
+    indefinido: true,
+    orderId,
+    error: 'nao_confirmado',
+    message: 'Não conseguimos confirmar o pagamento. Não tente de novo — vamos verificar e avisar.',
+  }, 202);
 
   try {
     // CONTA OBRIGATÓRIA, inclusive para cotar (OS-269). Antes o login era
@@ -299,99 +311,15 @@ serve(async (req) => {
       throw new Error('Erro ao reservar ingressos');
     }
     // A partir daqui o pedido existe e é dele o estoque: quem devolve, se a
-    // cobrança não passar, é o tratamento de recusa. O catch geral não deve
-    // devolver de novo — daí o `reservado = []` em cada saída tratada.
+    // cobrança não passar, é `desfazerPedidoDeLote`.
 
-    log('Cobrando', { orderId: order.id, parcelas: n, valor: valorCobrado });
-
-    let prov;
-    try {
-      prov = await cobrarCredito({
-        amount: valorCobrado,
-        parcelas: n,
-        description: `${event.title}`.slice(0, 120),
-        // purchaseId = id do pedido. Sem ele o /reconcile não acha a venda, e
-        // pedido em dúvida fica em dúvida para sempre.
-        purchaseId: order.id,
-        card, cartaoId,
-        customer: { name: nomeLimpo, cpf: cleanCPF, email: customerEmail || undefined },
-      });
-    } catch (err) {
-      // ⚠️ Timeout ou 500 NÃO é recusa: a cobrança PODE ter passado. Refazer às
-      // cegas cobra o cliente duas vezes. Deixo o pedido PENDENTE de propósito e
-      // devolvo "indefinido" — quem resolve é a reconciliação pelo purchaseId,
-      // nunca uma segunda tentativa automática.
-      log('Falha de comunicação — pedido fica pendente para reconciliar', {
-        orderId: order.id, msg: err instanceof Error ? err.message : String(err),
-      });
-      return json({
-        indefinido: true,
-        orderId: order.id,
-        error: 'nao_confirmado',
-        message: 'Não conseguimos confirmar o pagamento. Não tente de novo — vamos verificar e avisar.',
-      }, 202);
-    }
-
-    // Guarda o identificador da transação ANTES de decidir aprovado/recusado.
-    // A recusa TAMBÉM vem com transactionId, e jogá-lo fora quebra duas coisas:
-    // o princípio de não descartar dado de transação, e a possibilidade de
-    // reconciliar depois uma recusa duvidosa (timeout que talvez tenha passado).
-    if (prov?.transactionId) {
-      await admin.from('orders')
-        .update({
-          provider_transaction_id: String(prov.transactionId),
-          // O código de autorização é a prova de que o banco liberou a compra —
-          // é o que se cita numa contestação e o que o suporte do Marcel pede.
-          // Ele vinha na resposta e era jogado fora: só ia para o log e para a
-          // tela. A rota antiga (confra-process-card) já gravava; esta não
-          // gravava (corrigido em 18/08). É o mesmo princípio do NSU da POS.
-          provider_authorization_code: prov.authorizationCode ?? null,
-          // ⚠️ O MOTIVO DA RECUSA. Descoberto na marra em 18/08: uma cliente
-          // (Ana Paula) teve o cartão recusado 6 vezes seguidas e ninguém
-          // conseguiu dizer POR QUÊ — se foi falta de limite, cartão bloqueado,
-          // antifraude ou erro nosso. A adquirente devolve a razão na resposta e
-          // a gente jogava fora, guardando só o número da transação.
-          //
-          // Sem isto, toda reclamação de "não consegui pagar" vira adivinhação,
-          // e não dá para separar problema do cliente de problema nosso — que é
-          // a única pergunta que importa quando um cliente reclama.
-          mp_status_detail: (prov.message ?? prov.error ?? null),
-        })
-        .eq('id', order.id);
-    }
-
-    // Recusa chega com HTTP 200: a decisão é pelo campo `aprovado`, sempre.
-    if (!prov?.aprovado) {
-      log('Recusado', { orderId: order.id, msg: prov?.message, error: prov?.error });
-      // Devolve o ingresso para a prateleira e mata os tickets. Sem isto, cada
-      // cartão recusado come uma unidade do estoque para sempre — e cartão
-      // recusado é rotina, não exceção.
-      await devolverEstoque(admin, reservado);
-      reservado = [];
-      await admin.from('tickets').update({ status: 'cancelled' })
-        .eq('order_id', order.id).eq('status', 'pending');
-      // O motivo vai JUNTO com o `failed`, com ou sem transactionId. Antes ele só
-      // era gravado no bloco de cima, e a recusa que vem sem transação (dado do
-      // cartão, antifraude) ficava muda — 10 assim na semana de 16/09.
-      await admin.from('orders')
-        .update({
-          status: 'failed',
-          mp_status_detail: motivoDaFalha('recusa', { codigo: prov?.error, mensagem: prov?.message }),
-        })
-        .eq('id', order.id);
-      return json({
-        aprovado: false,
-        status: 'rejected',
-        orderId: order.id,
-        // A tela mostra `error` como mensagem, então ele precisa ser texto
-        // legível — não um código técnico que o comprador não entende.
-        error: prov?.message ?? 'Pagamento recusado. Tente outro cartão.',
-        message: prov?.message ?? 'Pagamento recusado. Tente outro cartão.',
-        ...(prov?.opcoes ? { opcoes: prov.opcoes } : {}),
-      }, 200);
-    }
-
-    // Grava o que o sistema jogava fora: face por lote, parcelas e bandeira.
+    // FACE, PARCELAS E BANDEIRA, ANTES DA COBRANÇA (OS-551). Gravava depois da
+    // aprovação: cobrança que demorava a responder e era confirmada mais tarde
+    // pela conferência automática ficava sem face, e a conta do produtor caía no
+    // total do pedido, com o acréscimo do cartão dentro. O Pix já grava assim, na
+    // criação do pedido; linha de face em pedido que não foi pago não entra em
+    // conta nenhuma.
+    //
     // A bandeira não vem na resposta da Safe2Pay, mas os primeiros dígitos do
     // cartão já dizem qual é — e é o que o motor de repasse precisa para saber
     // o custo real da venda. Só o NOME sai daqui; nada do número é guardado.
@@ -416,14 +344,93 @@ serve(async (req) => {
       { installments: n, brandRaw: bandeira, provider: 'marcel', method: 'card',
         parcelasSemJuros: semJuros });
 
-    const resultado = await applyOrderApproved(admin, {
-      orderId: order.id,
-      mpPaymentId: String(prov.transactionId ?? order.id),
-      source: 'marcel-process-card',
+    log('Cobrando', { orderId: order.id, parcelas: n, valor: valorCobrado });
+
+    let prov;
+    cobrancaNoAr = true;
+    try {
+      prov = await cobrarCredito({
+        amount: valorCobrado,
+        parcelas: n,
+        description: `${event.title}`.slice(0, 120),
+        // purchaseId = id do pedido. Sem ele o /reconcile não acha a venda, e
+        // pedido em dúvida fica em dúvida para sempre.
+        purchaseId: order.id,
+        card, cartaoId,
+        customer: { name: nomeLimpo, cpf: cleanCPF, email: customerEmail || undefined },
+      });
+    } catch (err) {
+      // ⚠️ Timeout ou 500 NÃO é recusa: a cobrança PODE ter passado. Refazer às
+      // cegas cobra o cliente duas vezes. Deixo o pedido PENDENTE de propósito e
+      // devolvo "indefinido" — quem resolve é a reconciliação pelo purchaseId,
+      // nunca uma segunda tentativa automática. Se ninguém souber dizer até o
+      // prazo do pedido acabar, a `expire-pending-orders` leva o caso para a casa.
+      log('Falha de comunicação — pedido fica pendente para reconciliar', {
+        orderId: order.id, msg: err instanceof Error ? err.message : String(err),
+      });
+      await admin.from('orders').update(camposDaDuvida(err))
+        .eq('id', order.id).eq('status', 'pending');
+      return naoConfirmado();
+    }
+
+    // Recusa chega com HTTP 200: a decisão é pelo campo `aprovado`, sempre.
+    if (!prov?.aprovado) {
+      log('Recusado', { orderId: order.id, msg: prov?.message, error: prov?.error });
+      // Encerra o pedido, devolve o ingresso para a prateleira e mata os tickets.
+      // Sem isto, cada cartão recusado come uma unidade do estoque para sempre —
+      // e cartão recusado é rotina, não exceção.
+      await desfazerPedidoDeLote(admin, order.id, reservado, {
+        // A recusa TAMBÉM vem com transactionId, e jogá-lo fora quebra duas coisas:
+        // o princípio de não descartar dado de transação, e a possibilidade de
+        // conferir depois uma recusa duvidosa.
+        ...(prov?.transactionId ? {
+          provider_transaction_id: String(prov.transactionId),
+          provider_authorization_code: prov.authorizationCode ?? null,
+        } : {}),
+        // ⚠️ O MOTIVO DA RECUSA. Descoberto na marra em 18/08: uma cliente
+        // (Ana Paula) teve o cartão recusado 6 vezes seguidas e ninguém
+        // conseguiu dizer POR QUÊ — se foi falta de limite, cartão bloqueado,
+        // antifraude ou erro nosso. Vai JUNTO com o `failed`, com ou sem
+        // transactionId: a recusa que vem sem transação (dado do cartão,
+        // antifraude) ficava muda — 10 assim na semana de 16/09.
+        mp_status_detail: motivoDaFalha('recusa', { codigo: prov?.error, mensagem: prov?.message, http: prov?.http }),
+      });
+      return json({
+        aprovado: false,
+        status: 'rejected',
+        orderId: order.id,
+        // A tela mostra `error` como mensagem, então ele precisa ser texto
+        // legível — não um código técnico que o comprador não entende.
+        error: prov?.message ?? 'Pagamento recusado. Tente outro cartão.',
+        message: prov?.message ?? 'Pagamento recusado. Tente outro cartão.',
+        ...(prov?.opcoes ? { opcoes: prov.opcoes } : {}),
+      }, 200);
+    }
+
+    // APROVADO (OS-551). Antes, se a emissão desse erro aqui, o `catch` geral marcava o
+    // pedido como `failed` e devolvia o ingresso: cliente cobrado, sem ingresso, e
+    // convidado a tentar de novo. Agora a prova da aprovação fica gravada primeiro, e o que
+    // não sair nesta chamada a `marcel-reconcile` emite na rodada do minuto seguinte.
+    const paymentId = String(prov.transactionId ?? order.id);
+    const gravada = await registrarAprovacao(admin, order.id, prov);
+    const emissao = await emitirAprovado(admin, {
+      orderId: order.id, paymentId, source: 'marcel-process-card',
     });
 
-    if (resultado.mismatch) {
-      log('Pago mas promoção recusada', { orderId: order.id, resultado });
+    if (emissao.situacao === 'falhou') {
+      if (!gravada) {
+        await naoPerderAprovacao(admin, { orderId: order.id, valor: valorCobrado, prov, source: 'marcel-process-card' });
+      }
+      return naoConfirmado();
+    }
+
+    if (emissao.situacao === 'recusada') {
+      // Pagou e a função do banco não promove (pedido encerrado no meio, ou sem ingresso).
+      log('Pago mas promoção recusada', { orderId: order.id, emissao });
+      await sinalizarPagoSemEntrega(admin, {
+        orderId: order.id, paymentId, valor: valorCobrado,
+        situacao: emissao.estava ?? 'pending', source: 'marcel-process-card',
+      });
       return json({ aprovado: true, orderId: order.id, promovido: false, erro: 'pedido_inconsistente' }, 409);
     }
 
@@ -442,10 +449,22 @@ serve(async (req) => {
     });
 
   } catch (e) {
-    // Qualquer saída por exceção devolve o que ainda estiver reservado. O
-    // `reservado` já foi zerado nas saídas que trataram a devolução, então não
-    // há risco de devolver duas vezes e inflar o estoque.
-    await devolverEstoque(admin, reservado);
+    const msg = e instanceof Error ? e.message : String(e);
+    // Quebrou com a cobrança no ar: não desfaz nada. O pedido segue pendente e quem
+    // resolve é a conferência automática.
+    if (cobrancaNoAr) {
+      log('Erro com a cobrança no ar: pedido fica pendente', { orderId, msg });
+      return naoConfirmado();
+    }
+
+    if (orderId) {
+      // O pedido existe e não houve cobrança: encerra e só então devolve a vaga.
+      await desfazerPedidoDeLote(admin, orderId, reservado, {
+        mp_status_detail: motivoDaFalha('erro', { mensagem: msg }),
+      });
+    } else {
+      await devolverEstoque(admin, reservado);
+    }
     await devolverProdutos(admin, reservadoProd);
 
     // Sem conta (ou sessão vencida): nada foi reservado nem criado ainda.
@@ -453,20 +472,7 @@ serve(async (req) => {
       return json({ error: e.code, message: 'Entre na sua conta para pagar.' }, e.status);
     }
     if (e instanceof CarrinhoInvalido) return json({ error: e.message }, e.status);
-    if (e instanceof MarcelIndisponivel) {
-      if (orderId) {
-        await admin.from('orders')
-          .update({ status: 'failed', mp_status_detail: motivoDaFalha('indisponivel', { mensagem: e.message }) })
-          .eq('id', orderId);
-      }
-      return json({ error: 'Pagamento indisponível no momento.' }, 503);
-    }
-    log('Erro', { msg: e instanceof Error ? e.message : String(e) });
-    if (orderId) {
-      await admin.from('orders')
-        .update({ status: 'failed', mp_status_detail: motivoDaFalha('erro', { mensagem: e instanceof Error ? e.message : String(e) }) })
-        .eq('id', orderId);
-    }
+    log('Erro', { msg });
     return json({ error: e instanceof Error ? e.message : 'Erro ao processar' }, 500);
   }
 });

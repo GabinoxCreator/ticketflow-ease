@@ -17,8 +17,10 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
 import { validateCPF, unformatCPF } from "../_shared/cpf.ts";
 import { getTicketLimitForEvent, countTicketsForCpf } from "../_shared/event-ticket-limits.ts";
 import { captureSaleTerms } from "../_shared/captureSaleTerms.ts";
-import { criarPix, telefoneParaMarcel, MarcelIndisponivel } from "../_shared/marcel.ts";
-import { resolverPreco, reservarEstoque, devolverEstoque, CarrinhoInvalido, temPassePermanente, reservarProdutos, devolverProdutos, gravarItensDeProduto, linhasDeFace, eventoAVendaNoMarcel } from "../_shared/carrinhoMarcel.ts";
+import { criarPix, telefoneParaMarcel, MarcelIndisponivel, type RespostaPix } from "../_shared/marcel.ts";
+import { motivoDaFalha, motivoSemResposta } from "../_shared/motivoDaFalha.ts";
+import { avisarPixFalhando, motivoSemCobranca } from "../_shared/pixQueNaoNasce.ts";
+import { resolverPreco, reservarEstoque, devolverEstoque, desfazerPedidoDeLote, CarrinhoInvalido, temPassePermanente, reservarProdutos, devolverProdutos, gravarItensDeProduto, linhasDeFace, eventoAVendaNoMarcel } from "../_shared/carrinhoMarcel.ts";
 import { exigirUsuario, MesaInvalida } from "../_shared/mesaMarcel.ts";
 import { limiteDeCobranca } from "../_shared/limiteDeCobranca.ts";
 import { rateLimitResponse } from "../_shared/rateLimit.ts";
@@ -56,6 +58,8 @@ serve(async (req) => {
   let reservado: { lotId: string; quantity: number }[] = [];
   // Reserva de produto que ainda não virou linha de pedido (loja do produtor).
   let reservadoProd: { stockId: string; quantity: number }[] = [];
+  // Preenchido quando a chamada ao provedor não completou (OS-551).
+  let semResposta: string | null = null;
 
   try {
     // CONTA OBRIGATÓRIA (OS-269). Antes o login era opcional e, sem ele, o PIX
@@ -225,27 +229,30 @@ serve(async (req) => {
 
     // purchaseId = id do pedido. É por ele que o /reconcile acha a venda depois
     // de uma queda de rede — sem isso, pedido em dúvida fica em dúvida para sempre.
-    const prov = await criarPix({
-      amount: finalAmount,
-      description: `${event.title}`.slice(0, 120),
-      purchaseId: order.id,
-      customer: {
-        name: nomeLimpo, cpf: cleanCPF,
-        email: customerEmail || undefined,
-        // Sem o código do país: com 13 dígitos a API RECUSA a cobrança.
-        phone: telefoneParaMarcel(customerPhone),
-      },
-    });
+    let prov: RespostaPix;
+    try {
+      prov = await criarPix({
+        amount: finalAmount,
+        description: `${event.title}`.slice(0, 120),
+        purchaseId: order.id,
+        customer: {
+          name: nomeLimpo, cpf: cleanCPF,
+          email: customerEmail || undefined,
+          // Sem o código do país: com 13 dígitos a API RECUSA a cobrança.
+          phone: telefoneParaMarcel(customerPhone),
+        },
+      });
+    } catch (e) {
+      semResposta = motivoSemResposta(e);
+      throw e;
+    }
 
     if (!prov?.transactionId || !prov?.pixCode) {
       log('Marcel não devolveu cobrança', { erro: prov?.error, msg: prov?.message });
-      // Sem cobrança não há o que pagar: devolve o estoque e mata os tickets,
-      // em vez de deixar ingresso preso num pedido que nunca será pago.
-      await devolverEstoque(admin, reservado);
-      reservado = [];
-      await admin.from('tickets').update({ status: 'cancelled' })
-        .eq('order_id', order.id).eq('status', 'pending');
-      await admin.from('orders').update({ status: 'failed' }).eq('id', order.id);
+      // Sem cobrança não há o que pagar: guarda o motivo, devolve o estoque e mata os
+      // tickets, em vez de deixar ingresso preso num pedido que nunca será pago.
+      await desfazerPedidoDeLote(admin, order.id, reservado, { mp_status_detail: motivoSemCobranca(prov) });
+      await avisarPixFalhando(admin);
       return json({ error: 'Não foi possível gerar o PIX. Tente novamente.' }, 502);
     }
 
@@ -285,9 +292,19 @@ serve(async (req) => {
     }, 201);
 
   } catch (e) {
-    // Devolve o que ainda estiver reservado. Já foi zerado nas saídas tratadas,
-    // então não há risco de devolver duas vezes e inflar o estoque.
-    await devolverEstoque(admin, reservado);
+    if (orderId) {
+      // Quebrou com o pedido já criado e antes de o cliente receber um código: não há o que
+      // pagar. Guarda o motivo, devolve o lugar e cancela os ingressos (antes o pedido morria
+      // calado e os ingressos ficavam pendentes para sempre, OS-551).
+      await desfazerPedidoDeLote(admin, orderId, reservado, {
+        mp_status_detail: semResposta
+          ?? motivoDaFalha('erro', { mensagem: e instanceof Error ? e.message : String(e) }),
+      });
+      await avisarPixFalhando(admin);
+    } else {
+      // Ainda sem pedido (ou ele acabou de ser apagado): devolve o que estiver reservado.
+      await devolverEstoque(admin, reservado);
+    }
     await devolverProdutos(admin, reservadoProd);
 
     // Sem conta (ou sessão vencida): nada foi reservado nem criado ainda.
@@ -297,16 +314,13 @@ serve(async (req) => {
     // Carrinho inválido (lote de outro evento, lote inativo, sem estoque) é erro
     // do pedido, não falha do sistema — devolve a mensagem que explica o motivo.
     if (e instanceof CarrinhoInvalido) {
-      if (orderId) await admin.from('orders').update({ status: 'failed' }).eq('id', orderId);
       return json({ error: e.message }, e.status);
     }
     if (e instanceof MarcelIndisponivel) {
       log('Integração não configurada', { msg: e.message });
-      if (orderId) await admin.from('orders').update({ status: 'failed' }).eq('id', orderId);
       return json({ error: 'Pagamento indisponível no momento.' }, 503);
     }
     log('Erro', { msg: e instanceof Error ? e.message : String(e) });
-    if (orderId) await admin.from('orders').update({ status: 'failed' }).eq('id', orderId);
     return json({ error: e instanceof Error ? e.message : 'Erro ao processar' }, 500);
   }
 });

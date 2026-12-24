@@ -4,6 +4,9 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
 import { applyOrderApproved } from "../_shared/applyOrderApproved.ts";
 import { checkMarcelPixPaid } from "../_shared/marcelPix.ts";
 import { conferirPagamentoMercadoPago, conferirIdSoDestePedido, recusarPromocao } from "../_shared/conferePagamento.ts";
+import { ACAO_EMISSAO_FALHOU, avisarCartaoEmDuvida, avisarEmissaoFalhando, bancoJaAprovou, emitirAprovado, HORAS_PARA_EMITIR, lerConsultaDoCartao, registrarAprovacao, sinalizarPagoSemEntrega } from "../_shared/dinheiroAprovado.ts";
+import { reconciliar, type RespostaConsulta } from "../_shared/marcel.ts";
+import { sendOrderConfirmationEmailSafe } from "../_shared/orderConfirmationEmail.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -13,7 +16,11 @@ const corsHeaders = {
 const BATCH_SIZE = 50;
 const EXTENSION_MIN = 30;
 const MAX_TOTAL_LIFETIME_MIN = 180; // 3h hard cap for in_process
+const ADIAR_MIN = 5; // não resolveu agora (emissão deu erro, provedor fora): tenta de novo daqui a isto
+const MARCEL_FORA_APOS = 3; // consultas sem resposta numa rodada: não pergunta mais nela
 const SYSTEM_USER_ID = '95628c4a-8040-44ed-83c5-d6a5b8793926';
+// Pedido da porta sem e-mail de verdade (mesmo valor da collaborator-reserve-order).
+const BALCAO_CUSTOMER_EMAIL = 'balcao@smartpos.local';
 
 const log = (step: string, data?: any) =>
   console.log(`[EXPIRE] ${step}${data ? ' ' + JSON.stringify(data) : ''}`);
@@ -25,6 +32,14 @@ interface OrderRow {
   mp_payment_id: string | null;
   provider_transaction_id: string | null;
   total_amount: number | string | null;
+  payment_method: string | null;
+  sale_origin: string | null;
+  provider_authorization_code: string | null;
+  mp_status_detail: string | null;
+  pos_nsu: string | null;
+  pos_nsu_host: string | null;
+  pos_authorization_code: string | null;
+  customer_email: string | null;
 }
 
 async function ticketCountsByLot(supabase: any, orderId: string) {
@@ -69,6 +84,137 @@ async function applyExpired(supabase: any, order: OrderRow) {
   await supabase.from('tickets').update({ status: 'cancelled' })
     .eq('order_id', order.id).eq('status', 'pending');
   return true;
+}
+
+// ---- Dinheiro que já entrou não vence (OS-551) ---------------------------------------------
+
+/**
+ * O pedido não vence agora. Sai da frente da fila (os 50 mais antigos): uma leva dessas não
+ * pode parar o vencimento dos outros.
+ */
+const adiar = (supabase: any, orderId: string) => supabase.from('orders')
+  .update({ expires_at: new Date(Date.now() + ADIAR_MIN * 60000).toISOString() })
+  .eq('id', orderId).eq('status', 'pending');
+
+/**
+ * Está pago e a emissão deu erro: o pedido não vence nem solta o lugar. Tenta de novo em
+ * minutos, avisa a casa uma vez e, passadas 48 horas, deixa marcado para ela decidir.
+ */
+async function adiarEmissao(
+  supabase: any, order: OrderRow, ageMin: number, stats: Record<string, number>,
+  a: { erro: string; paymentId: string; source: string },
+) {
+  stats.errors++;
+  log('emissao_falhou', { orderId: order.id, source: a.source, error: a.erro });
+  if (ageMin >= HORAS_PARA_EMITIR * 60) {
+    await sinalizarPagoSemEntrega(supabase, {
+      orderId: order.id, paymentId: a.paymentId, valor: order.total_amount, situacao: 'pending',
+      source: a.source, porque: `a emissão dá erro há ${HORAS_PARA_EMITIR} horas`,
+    });
+    return;
+  }
+  await adiar(supabase, order.id);
+  await avisarEmissaoFalhando(supabase, { orderId: order.id, valor: order.total_amount, erro: a.erro });
+}
+
+/** O banco aprovou o cartão e o ingresso ainda não saiu: emite, ou leva para a casa. */
+async function resolverCartaoAprovado(supabase: any, order: OrderRow, ageMin: number, stats: Record<string, number>) {
+  const source = 'expire-pending-orders[cartao]';
+  const paymentId = String(order.provider_transaction_id ?? order.id);
+  if (order.provider_transaction_id) {
+    const conferencia = await conferirIdSoDestePedido(supabase, order.id, paymentId);
+    if (!conferencia.ok) {
+      if (conferencia.motivo === 'conferencia_indisponivel') { stats.skipped++; return; }
+      stats.refused++;
+      await recusarPromocao(supabase, {
+        orderId: order.id, situacao: 'pending', valor: order.total_amount,
+        source, paymentId, recusa: conferencia, bandeira: true,
+      });
+      return;
+    }
+  }
+  const emissao = await emitirAprovado(supabase, { orderId: order.id, paymentId, source });
+  if (emissao.situacao === 'emitido') { stats.marcel_recovered++; return; }
+  if (emissao.situacao === 'falhou') {
+    await adiarEmissao(supabase, order, ageMin, stats, { erro: emissao.erro, paymentId, source });
+    return;
+  }
+  stats.refused++;
+  await sinalizarPagoSemEntrega(supabase, {
+    orderId: order.id, paymentId, valor: order.total_amount, situacao: emissao.estava ?? 'pending', source,
+  });
+}
+
+/** Cartão sem resposta: pergunta uma última vez antes de vencer. */
+async function resolverCartaoEmDuvida(supabase: any, order: OrderRow, ageMin: number, stats: Record<string, number>) {
+  let resp: RespostaConsulta | null = null;
+  try {
+    // Provedor fora: com 5 s por pergunta, uma fila de cartões em dúvida seguraria a rodada
+    // inteira, e com ela o vencimento de todo mundo.
+    if (stats.marcel_sem_resposta >= MARCEL_FORA_APOS) throw new Error('provedor fora nesta rodada');
+    resp = await reconciliar(order.id, 5_000);
+  } catch (e: any) {
+    stats.marcel_sem_resposta++;
+    // Não vence nesta rodada. Passadas 3 horas, vence e a casa confere.
+    if (ageMin < MAX_TOTAL_LIFETIME_MIN) {
+      await adiar(supabase, order.id);
+      stats.skipped++;
+      log('cartao_provider_error_skip', { orderId: order.id, error: e?.message });
+      return;
+    }
+  }
+  const consulta = lerConsultaDoCartao(resp ?? { aprovado: false, error: 'o provedor não respondeu à consulta' });
+  if (consulta.veredito === 'pago') {
+    await registrarAprovacao(supabase, order.id, resp!);
+    await resolverCartaoAprovado(supabase, order, ageMin, stats);
+    return;
+  }
+  const ok = await applyExpired(supabase, order);
+  if (!ok) { stats.skipped++; return; }
+  stats.expired++;
+  if (consulta.veredito === 'sem_veredito') {
+    stats.cartao_em_duvida++;
+    await avisarCartaoEmDuvida(supabase, {
+      orderId: order.id, valor: order.total_amount, situacao: 'expired',
+      source: 'expire-pending-orders', detalhe: consulta.detalhe,
+      transacao: order.provider_transaction_id, cobranca: order.mp_status_detail,
+    });
+  }
+}
+
+/**
+ * Maquininha ou totem de ingresso que cobrou e gravou o comprovante, com a emissão dando
+ * erro: emite como a collaborator-confirm-payment faria. Função do banco direta, e não o
+ * wrapper, porque o e-mail só sai para endereço de verdade.
+ */
+async function resolverPortaCobrada(supabase: any, order: OrderRow, ageMin: number, stats: Record<string, number>) {
+  const source = 'expire-pending-orders[porta]';
+  const comprovante = String(order.pos_nsu ?? order.pos_nsu_host ?? order.pos_authorization_code);
+  const { data, error } = await supabase.rpc('apply_order_approved', { _order_id: order.id, _mp_payment_id: null });
+  if (error) {
+    await supabase.from('audit_logs').insert({
+      actor_id: SYSTEM_USER_ID, action: ACAO_EMISSAO_FALHOU, target_type: 'order', target_id: order.id,
+      metadata: { source, comprovante, error: error.message },
+    });
+    await adiarEmissao(supabase, order, ageMin, stats, { erro: error.message, paymentId: comprovante, source });
+    return;
+  }
+  if (!data?.mismatch) {
+    stats.porta_recovered++;
+    await supabase.from('audit_logs').insert({
+      actor_id: SYSTEM_USER_ID, action: 'collaborator_confirm_payment_recovered', target_type: 'order', target_id: order.id,
+      metadata: { source: 'expire-pending-orders', payment_method: order.payment_method, comprovante },
+    });
+    if (order.customer_email && order.customer_email !== BALCAO_CUSTOMER_EMAIL) {
+      await sendOrderConfirmationEmailSafe(supabase, { orderId: order.id, source: 'smartpos' });
+    }
+    return;
+  }
+  stats.refused++;
+  await sinalizarPagoSemEntrega(supabase, {
+    orderId: order.id, paymentId: comprovante, valor: order.total_amount,
+    situacao: data?.order_status ?? 'pending', source,
+  });
 }
 
 serve(async (req) => {
@@ -127,7 +273,7 @@ serve(async (req) => {
     });
   }
 
-  const stats = { scanned: 0, recovered: 0, marcel_recovered: 0, expired: 0, extended: 0, in_process_timeout: 0, skipped: 0, errors: 0, refused: 0 };
+  const stats = { scanned: 0, recovered: 0, marcel_recovered: 0, porta_recovered: 0, expired: 0, extended: 0, in_process_timeout: 0, skipped: 0, errors: 0, refused: 0, cartao_em_duvida: 0, marcel_sem_resposta: 0 };
   const startedAt = new Date().toISOString();
 
   try {
@@ -147,7 +293,7 @@ serve(async (req) => {
 
     const { data: candidates, error } = await supabase
       .from('orders')
-      .select('id, created_at, expires_at, mp_payment_id, provider_transaction_id, total_amount')
+      .select('id, created_at, expires_at, mp_payment_id, provider_transaction_id, total_amount, payment_method, sale_origin, provider_authorization_code, mp_status_detail, pos_nsu, pos_nsu_host, pos_authorization_code, customer_email')
       .eq('status', 'pending')
       // OS-265: pedido com bandeira de análise (pago no provedor, recusado na
       // conferência) fica pendente até alguém decidir. Sem este filtro ele
@@ -166,6 +312,23 @@ serve(async (req) => {
       try {
         const paymentId = order.mp_payment_id;
         const ageMin = (Date.now() - new Date(order.created_at).getTime()) / 60000;
+
+        // OS-551: cartão pelo Marcel (o do Mercado Pago tem `mp_payment_id` e segue no
+        // bloco de baixo). `erro ·` = quebrou do nosso lado antes de cobrar: vence normal.
+        if (order.sale_origin === 'online' && order.payment_method === 'card' && !paymentId) {
+          if (bancoJaAprovou(order)) {
+            await resolverCartaoAprovado(supabase, order, ageMin, stats);
+            continue;
+          }
+          if (!String(order.mp_status_detail ?? '').startsWith('erro ·')) {
+            await resolverCartaoEmDuvida(supabase, order, ageMin, stats);
+            continue;
+          }
+        }
+        if (order.sale_origin === 'smartpos' && (order.pos_nsu || order.pos_nsu_host || order.pos_authorization_code)) {
+          await resolverPortaCobrada(supabase, order, ageMin, stats);
+          continue;
+        }
 
         // Confirmação dupla com MP antes de expirar
         if (paymentId && mpToken) {

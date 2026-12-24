@@ -5,6 +5,15 @@ import { Order } from '@/hooks/useEventOrders';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { formaDePagamento, formatBRL, SITUACAO_DO_PEDIDO } from '@/lib/painelDoProdutor';
+
+/** Como o pedido estava quando o pagamento chegou, no meio da frase (o banco guarda 'expired'). */
+const COMO_ESTAVA: Record<string, string> = {
+  expired: 'vencido',
+  failed: 'recusado',
+  cancelled: 'cancelado',
+  pending: 'pendente',
+};
+
 interface OrderListItemProps {
   order: Order;
   // O drawer NÃO vive mais aqui dentro (evita o clique de fechar borbulhar até o
@@ -79,20 +88,29 @@ export function OrderListItem({ order, onSelect, boughtLater }: OrderListItemPro
           {order.review_status && (
             <TooltipProvider delayDuration={150}>
               <Tooltip>
+                {/* O span é a âncora da dica: o Badge não repassa a referência, e sem ela a
+                    explicação abria fora da tela e ninguém a via (OS-551). */}
                 <TooltipTrigger asChild>
-                  <Badge className="bg-red-500/15 text-red-400 border border-red-500/40 hover:bg-red-500/25 cursor-help">
-                    <AlertTriangle className="h-3 w-3 mr-1" /> Revisar pagamento
-                  </Badge>
+                  <span className="inline-flex cursor-help">
+                    <Badge className="bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/40 hover:bg-red-500/25">
+                      <AlertTriangle className="h-3 w-3 mr-1" /> Revisar pagamento
+                    </Badge>
+                  </span>
                 </TooltipTrigger>
                 <TooltipContent className="max-w-xs text-xs leading-relaxed">
                   {order.review_status === 'partial_delivery' ? (
                     <>
-                      <strong className="text-red-400">Entrega parcial.</strong> Pagamento confirmado, mas só{' '}
+                      <strong className="text-red-600 dark:text-red-400">Entrega parcial.</strong> Pagamento confirmado, mas só{' '}
                       {order.review_reason?.delivered ?? '?'} de {order.review_reason?.expected ?? '?'} assentos foram entregues. Fale com a FestPag para devolver a diferença ou entregar o que faltou.
+                    </>
+                  ) : order.review_reason?.flavor === 'c_conferencia' ? (
+                    // O produtor não recebe este pedido (regra de SELECT): ninguém sabe ainda se foi pago.
+                    <>
+                      <strong className="text-red-600 dark:text-red-400">Só a casa vê.</strong> Em {order.review_reason?.motivo ?? 'conferência: pagamento não confirmado'}.
                     </>
                   ) : (
                     <>
-                      <strong className="text-red-400">Pago sem entrega.</strong> O pagamento foi confirmado, mas o pedido já estava {order.review_reason?.order_status ?? 'encerrado'} quando a confirmação chegou — nenhum ingresso foi entregue. Fale com a FestPag para devolver o valor ou entregar o ingresso.
+                      <strong className="text-red-600 dark:text-red-400">Pago sem entrega.</strong> O pagamento foi confirmado, mas o pedido já estava {COMO_ESTAVA[order.review_reason?.order_status ?? ''] ?? 'encerrado'} quando a confirmação chegou — nenhum ingresso foi entregue. Fale com a FestPag para devolver o valor ou entregar o ingresso.
                     </>
                   )}
                 </TooltipContent>

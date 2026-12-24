@@ -18,12 +18,12 @@
 // passado, e soltar a mesa colocaria à venda um camarote já pago.
 
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
-import { applyOrderApproved } from "../_shared/applyOrderApproved.ts";
 import { captureSaleTerms } from "../_shared/captureSaleTerms.ts";
-import { cobrarCredito, MarcelIndisponivel } from "../_shared/marcel.ts";
+import { camposDaDuvida, registrarAprovacao, naoPerderAprovacao, emitirAprovado, sinalizarPagoSemEntrega } from "../_shared/dinheiroAprovado.ts";
+import { cobrarCredito } from "../_shared/marcel.ts";
 import { validarNomePessoa, normalizarNomePessoa } from "../_shared/nomePessoa.ts";
 import { bandeiraDoCartao } from "../_shared/bandeiraCartao.ts";
-import { motivoDaFalha } from "../_shared/motivoDaFalha.ts";
+import { motivoDaFalha, motivoSemResposta } from "../_shared/motivoDaFalha.ts";
 import {
   corsMesa, jsonMesa, adminClient, exigirUsuario, exigirCpfValido, eventoPublicado,
   abrirPedidoDeMesa, desfazerPedidoDeMesa, cotarMesa, MesaInvalida,
@@ -69,6 +69,8 @@ serve(async (req) => {
 
   const admin = adminClient();
   let orderId: string | null = null;
+  // A cobrança saiu daqui: erro depois disto é dúvida, nunca "não cobrou" (OS-551).
+  let cobrancaNoAr = false;
 
   try {
     const userId = await exigirUsuario(req);
@@ -163,53 +165,10 @@ serve(async (req) => {
       .update({ total_amount: valorCobrado })
       .eq('id', pedido.orderId);
 
-    log('Cobrando mesa', { orderId: pedido.orderId, parcelas: n, valor: valorCobrado, mesas: seats.length });
-
-    const prov = await cobrarCredito({
-      amount: valorCobrado,
-      parcelas: n,
-      description: `${event.title} - Mesa`.slice(0, 120),
-      purchaseId: pedido.orderId,
-      ...(cartaoId ? { cartaoId } : { card: card as any }),
-      customer: { name: nomeLimpo, cpf: cleanCPF, email: customerEmail },
-    });
-
-    // Guarda o identificador ANTES de decidir aprovado/recusado: a recusa também
-    // vem com transactionId, e jogá-lo fora impede reconciliar depois uma recusa
-    // duvidosa.
-    if (prov?.transactionId) {
-      await admin.from('orders')
-        .update({
-          provider_transaction_id: String(prov.transactionId),
-          provider_authorization_code: prov.authorizationCode ?? null,
-          // O motivo da recusa, pelo mesmo motivo do ingresso comum: sem ele,
-          // "não consegui pagar" vira adivinhação. Ver marcel-process-card.
-          mp_status_detail: (prov.message ?? prov.error ?? null),
-        })
-        .eq('id', pedido.orderId);
-    }
-
-    // Recusa chega com HTTP 200: a decisão é pelo campo `aprovado`, sempre.
-    if (!prov?.aprovado) {
-      log('Recusado — soltando a mesa', { orderId: pedido.orderId, msg: prov?.message });
-      // O motivo é gravado ANTES de desfazer, com ou sem transactionId: a recusa
-      // que vem sem transação ficava muda. Aqui e não em `desfazerPedidoDeMesa`
-      // para não mexer no _shared da mesa (obrigaria redeploy de outras edges).
-      await admin.from('orders')
-        .update({ mp_status_detail: motivoDaFalha('recusa', { codigo: prov?.error, mensagem: prov?.message }) })
-        .eq('id', pedido.orderId);
-      await desfazerPedidoDeMesa(admin, pedido.orderId, 'recusado');
-      return jsonMesa({
-        status: 'rejected',
-        errorCode: prov?.error || 'card_declined',
-        message: prov?.message || 'Pagamento não aprovado. Tente outro cartão.',
-        orderId: pedido.orderId,
-      });
-    }
-
-    // Grava o que o sistema jogava fora: valor de face, parcelas e provedor. Em
-    // mesa não há lote — o `lotId` é nulo de propósito, e o nome guarda quantas
-    // mesas foram nesta venda.
+    // Valor de face, parcelas e bandeira ANTES da cobrança (OS-551), como na rota de
+    // ingresso: gravado depois da aprovação, faltava justamente na venda que demorava a
+    // responder e era confirmada mais tarde. Em mesa não há lote — o `lotId` é nulo de
+    // propósito, e o nome guarda quantas mesas foram nesta venda.
     await captureSaleTerms(admin, pedido.orderId,
       [{
         lotId: null,
@@ -223,25 +182,77 @@ serve(async (req) => {
       { installments: n, brandRaw: card ? bandeiraDoCartao((card as { number?: string }).number) : null,
         provider: 'marcel', method: 'card' });
 
-    const resultado = await applyOrderApproved(admin, {
-      orderId: pedido.orderId,
-      mpPaymentId: String(prov.transactionId ?? pedido.orderId),
-      source: 'marcel-charge-seat-card',
+    log('Cobrando mesa', { orderId: pedido.orderId, parcelas: n, valor: valorCobrado, mesas: seats.length });
+
+    let prov;
+    cobrancaNoAr = true;
+    try {
+      prov = await cobrarCredito({
+        amount: valorCobrado,
+        parcelas: n,
+        description: `${event.title} - Mesa`.slice(0, 120),
+        purchaseId: pedido.orderId,
+        ...(cartaoId ? { cartaoId } : { card: card as any }),
+        customer: { name: nomeLimpo, cpf: cleanCPF, email: customerEmail },
+      });
+    } catch (err) {
+      // ⚠️ NÃO solta a mesa. "Não consegui falar com o provedor" não é "não
+      // houve cobrança" — a doc é explícita que timeout pode ter passado.
+      log('Provedor inacessível — mesa mantida presa', { orderId, msg: err instanceof Error ? err.message : String(err) });
+      await admin.from('orders').update(camposDaDuvida(err))
+        .eq('id', pedido.orderId).eq('status', 'pending');
+      return jsonMesa({ error: 'payment_provider_unreachable', orderId }, 502);
+    }
+
+    // Recusa chega com HTTP 200: a decisão é pelo campo `aprovado`, sempre.
+    if (!prov?.aprovado) {
+      log('Recusado — soltando a mesa', { orderId: pedido.orderId, msg: prov?.message });
+      // O motivo é gravado ANTES de desfazer, com ou sem transactionId: a recusa
+      // que vem sem transação ficava muda. E o id da transação vai junto quando
+      // vem: jogá-lo fora impede conferir depois uma recusa duvidosa. Aqui e não em
+      // `desfazerPedidoDeMesa` para não mexer no _shared da mesa.
+      await admin.from('orders')
+        .update({
+          ...(prov?.transactionId ? {
+            provider_transaction_id: String(prov.transactionId),
+            provider_authorization_code: prov.authorizationCode ?? null,
+          } : {}),
+          mp_status_detail: motivoDaFalha('recusa', { codigo: prov?.error, mensagem: prov?.message, http: prov?.http }),
+        })
+        .eq('id', pedido.orderId).eq('status', 'pending');
+      await desfazerPedidoDeMesa(admin, pedido.orderId, 'recusado');
+      return jsonMesa({
+        status: 'rejected',
+        errorCode: prov?.error || 'card_declined',
+        message: prov?.message || 'Pagamento não aprovado. Tente outro cartão.',
+        orderId: pedido.orderId,
+      });
+    }
+
+    // APROVADO (OS-551): a prova fica gravada antes de emitir. O que não sair nesta
+    // chamada a `marcel-reconcile` emite no minuto seguinte, pelo nosso registro. Antes a
+    // mesa voltava para o mapa no vencimento, porque o provedor não confirma cartão.
+    const paymentId = String(prov.transactionId ?? pedido.orderId);
+    const gravada = await registrarAprovacao(admin, pedido.orderId, prov);
+    const emissao = await emitirAprovado(admin, {
+      orderId: pedido.orderId, paymentId, source: 'marcel-charge-seat-card',
     });
 
-    if (resultado.mismatch) {
+    if (emissao.situacao === 'falhou') {
+      if (!gravada) {
+        await naoPerderAprovacao(admin, { orderId: pedido.orderId, valor: valorCobrado, prov, source: 'marcel-charge-seat-card' });
+      }
+      return jsonMesa({ error: 'payment_provider_unreachable', orderId }, 502);
+    }
+
+    if (emissao.situacao === 'recusada') {
       // Pagou e a RPC recusa promover. Levanta a bandeira vermelha do painel do
-      // produtor — sem isso o caso morre numa auditoria que ninguém lê, e o
-      // cliente descobre na porta do evento que a mesa dele não existe.
-      await admin.rpc('flag_order_paid_no_delivery', {
-        _order_id: pedido.orderId,
-        _mp_payment_id: String(prov.transactionId ?? pedido.orderId),
-        _transaction_amount: valorCobrado,
-        _order_status: 'pending',
-      }).then(
-        () => log('Sinalizado pago-sem-entrega no painel', { orderId: pedido.orderId }),
-        (e: unknown) => log('Falha ao sinalizar (não fatal)', { msg: String(e) }),
-      );
+      // produtor e avisa a casa — sem isso o caso morre numa auditoria que ninguém
+      // lê, e o cliente descobre na porta do evento que a mesa dele não existe.
+      await sinalizarPagoSemEntrega(admin, {
+        orderId: pedido.orderId, paymentId, valor: valorCobrado,
+        situacao: emissao.estava ?? 'pending', source: 'marcel-charge-seat-card',
+      });
       return jsonMesa({ status: 'paid_pending_review', orderId: pedido.orderId }, 409);
     }
 
@@ -269,14 +280,15 @@ serve(async (req) => {
       return jsonMesa({ error: e.code }, e.status);
     }
 
-    if (e instanceof MarcelIndisponivel) {
-      // ⚠️ NÃO solta a mesa. "Não consegui falar com o provedor" não é "não
-      // houve cobrança" — a doc é explícita que timeout pode ter passado.
-      log('Provedor inacessível — mesa mantida presa', { orderId, msg: e.message });
-      return jsonMesa({ error: 'payment_provider_unreachable', orderId }, 502);
+    const msg = e instanceof Error ? e.message : String(e);
+    log('Erro', { msg });
+    if (orderId) {
+      // O motivo fica no pedido. Quebrou antes da cobrança: o vencimento dele não vira
+      // aviso de "cartão sem resposta". O que já estava gravado não é trocado.
+      await admin.from('orders')
+        .update({ mp_status_detail: cobrancaNoAr ? motivoSemResposta(e) : motivoDaFalha('erro', { mensagem: msg }) })
+        .eq('id', orderId).eq('status', 'pending').is('mp_status_detail', null);
     }
-
-    log('Erro', { msg: e instanceof Error ? e.message : String(e) });
     return jsonMesa({ error: 'payment_provider_unreachable', orderId }, 502);
   }
 });

@@ -689,6 +689,53 @@ export async function devolverEstoque(
 }
 
 /**
+ * Encerra o pedido de ingresso quando a cobrança NÃO aconteceu: recusada pelo banco, ou nem
+ * chegou a nascer (OS-551). É a irmã de `desfazerPedidoDeMesa` (mesaMarcel.ts), para o lote.
+ *
+ * Estado PRIMEIRO, e só se o pedido ainda está pendente; estoque depois, e só se foi esta
+ * chamada que encerrou. Ao contrário (como era), o ingresso voltava para a venda antes de o
+ * pedido fechar, e um pedido que outra rotina tinha acabado de pagar virava "falhou".
+ *
+ * Devolve `false` quando não encerrou: nada é devolvido aqui. Pedido que ficou pendente sai
+ * pela `expire-pending-orders`, que devolve o lugar.
+ *
+ * ⚠️ Só com veredito de que não houve cobrança. Em dúvida (tempo esgotado, resposta
+ * ilegível, erro 500), NÃO chamar.
+ */
+export async function desfazerPedidoDeLote(
+  client: any,
+  orderId: string,
+  reservado: { lotId: string; quantity: number }[],
+  campos: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    const { data, error } = await client.from('orders')
+      .update({ ...campos, status: 'failed' })
+      .eq('id', orderId).eq('status', 'pending')
+      .select('id').maybeSingle();
+    let encerrou = !!data;
+    if (error) {
+      // O banco pode ter gravado e só a resposta ter se perdido: sem perguntar, a vaga
+      // ficaria presa num pedido encerrado, que a rotina de vencimento não olha.
+      const { data: agora } = await client.from('orders').select('status').eq('id', orderId).maybeSingle();
+      encerrou = agora?.status === 'failed';
+    }
+    if (!encerrou) {
+      console.error('[CARRINHO] pedido não encerrado, nada devolvido', orderId, error?.message ?? 'já não estava pendente');
+      return false;
+    }
+    await devolverEstoque(client, reservado);
+    const { error: erroIngressos } = await client.from('tickets').update({ status: 'cancelled' })
+      .eq('order_id', orderId).eq('status', 'pending');
+    if (erroIngressos) console.error('[CARRINHO] ingressos não cancelados', orderId, erroIngressos.message);
+    return true;
+  } catch (e) {
+    console.error('[CARRINHO] falha ao encerrar pedido', orderId, e);
+    return false;
+  }
+}
+
+/**
  * RESERVA DO ESTOQUE DE PRODUTO, antes de criar o pedido. Mesma disciplina
  * da reserva de lote: atômica no banco, e se uma linha falhar tudo o que já
  * foi reservado volta antes de o erro subir.

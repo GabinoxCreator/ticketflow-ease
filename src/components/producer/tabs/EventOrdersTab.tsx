@@ -266,8 +266,9 @@ export function EventOrdersTab({ eventId, event }: EventOrdersTabProps) {
           <div className="p-2 rounded-lg bg-red-500/20 flex-shrink-0">
             <AlertTriangle className="h-4 w-4 text-red-400" />
           </div>
-          <div className="text-xs sm:text-sm text-red-100/90">
-            <strong className="text-red-300">{comProblema} pedido(s) com problema:</strong>{' '}
+          {/* Cor para os dois temas: com a do tema escuro, o texto sumia no fundo claro (OS-551). */}
+          <div className="text-xs sm:text-sm text-red-900 dark:text-red-100/90">
+            <strong className="text-red-700 dark:text-red-300">{comProblema} pedido(s) com problema:</strong>{' '}
             o pagamento foi confirmado, mas a entrega dos ingressos falhou (parcial ou totalmente). Revise abaixo e fale com a FestPag para devolver o valor ou entregar o ingresso.
           </div>
         </div>
