@@ -20,7 +20,9 @@ export interface OrderReviewReason {
   transaction_amount?: number;
   order_status?: string;
   detected_at?: string;
-  flavor?: 'a_partial' | 'b_terminal';
+  motivo?: string;
+  /** 'c_conferencia': só a casa recebe o pedido; ainda não se sabe se foi pago. */
+  flavor?: 'a_partial' | 'b_terminal' | 'c_conferencia';
 }
 
 export interface Order {

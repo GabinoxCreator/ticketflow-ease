@@ -67,7 +67,9 @@ export function analyzeAttempts(attempts: Order[], paid: Order[]) {
 
   const notReturned: AttemptPerson[] = [];
   groups.forEach((list, key) => {
-    if (list.some((o) => boughtLater.has(o.id))) return;
+    // Com a bandeira "Revisar pagamento", a pessoa PAGOU e ficou sem ingresso (OS-551): não é
+    // venda para retomar.
+    if (list.some((o) => boughtLater.has(o.id) || o.review_status)) return;
     const sorted = [...list].sort((a, b) => b.created_at.localeCompare(a.created_at));
     const last = sorted[0];
     notReturned.push({

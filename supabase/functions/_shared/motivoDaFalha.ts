@@ -15,7 +15,8 @@
 //   indisponivel → não conseguimos falar com o provedor (problema do caminho)
 //   erro         → quebrou do nosso lado (problema nosso)
 //
-// Nunca entra dado do cartão aqui — só o que o provedor ou a exceção disseram.
+// Nunca entra dado do cartão aqui — só o que o provedor ou a exceção disseram. Nem o
+// endereço da API, que vem no erro de rede: o comprador lê o próprio pedido.
 
 export type OrigemDaFalha = 'recusa' | 'indisponivel' | 'erro';
 
@@ -23,18 +24,29 @@ const LIMITE = 500;
 
 const texto = (v: unknown): string | null => {
   if (v === null || v === undefined) return null;
-  const s = String(v).replace(/\s+/g, ' ').trim();
+  const s = String(v).replace(/https?:\/\/[^\s)]+/g, 'provedor').replace(/\s+/g, ' ').trim();
   return s ? s : null;
 };
 
 export function motivoDaFalha(
   origem: OrigemDaFalha,
-  partes: { codigo?: unknown; mensagem?: unknown },
+  partes: { codigo?: unknown; mensagem?: unknown; http?: number },
 ): string {
   const codigo = texto(partes.codigo);
   const mensagem = texto(partes.mensagem);
+  // Só o erro 5xx aparece: é a dúvida que ficou aberta na OS-551 (recusa de verdade chega
+  // assim?), e sem o código gravado ninguém nunca vai saber responder.
+  const http = (partes.http ?? 0) >= 500 ? `HTTP ${partes.http}` : null;
   // Código e mensagem juntos: antes gravava `message ?? error`, e quando os
   // dois vinham o código se perdia.
-  const corpo = [codigo, mensagem !== codigo ? mensagem : null].filter(Boolean).join(' · ');
+  const corpo = [http, codigo, mensagem !== codigo ? mensagem : null].filter(Boolean).join(' · ');
   return `${origem} · ${corpo || 'sem motivo na resposta'}`.slice(0, LIMITE);
+}
+
+/** A chamada ao provedor não completou: prazo esgotado, rede caída, resposta ilegível. */
+export function motivoSemResposta(e: unknown): string {
+  const { name, message } = (e ?? {}) as { name?: string; message?: string };
+  return motivoDaFalha('indisponivel', {
+    mensagem: name === 'AbortError' ? 'o provedor não respondeu no prazo' : (message ?? String(e)),
+  });
 }
